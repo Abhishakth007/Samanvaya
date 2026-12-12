@@ -1,7 +1,7 @@
 # Developer A: build the screens and product backend
 
 You are DevA. You build what people see **and** the server code that checks permissions and saves business data.
-DevB builds agents, document extraction, voice and deployment. Work in one repo: `ApexIQ/Samanvaya`.
+DevB builds agents, document extraction, voice and deployment. Work in one repo: `Abhishakth007/Samanvaya`.
 
 Build text buying first, supplier input next, then voice. Keep the screens simple. The previous UI design is not approved.
 Use one web app with `/buyer`, `/supplier` and `/admin`. Deploy it with FastAPI in one Cloud Run image and service.

@@ -76,7 +76,7 @@ Changed a field or event? Update the contract, both sides and the relevant test 
 
 Our chosen path is **GitHub for source and checks → Google Cloud Build for deployment → Cloud Run for hosting**. GitHub Actions does not need Google credentials.
 
-First get the manual deployment in [the cloud guide](01-cloud-setup.md) working. Then the project/repository owner connects `ApexIQ/Samanvaya` in Cloud Build's **Repositories → 2nd gen**, in Mumbai. Complete Google's GitHub App authorization and select this repository. This human account-linking step is separate from writing a workflow file. [Google's connection guide](https://docs.cloud.google.com/build/docs/automating-builds/github/connect-repo-github).
+First get the manual deployment in [the cloud guide](01-cloud-setup.md) working. Then the project/repository owner connects `Abhishakth007/Samanvaya` in Cloud Build's **Repositories → 2nd gen**, in Mumbai. Complete Google's GitHub App authorization using the personal GitHub account **Abhishakth007**, choose **Only select repositories**, and select **Samanvaya**. The connection `samanvaya-github` is already prepared; finish its pending authorization instead of creating a duplicate. This human account-linking step is separate from writing a workflow file. [Google's connection guide](https://docs.cloud.google.com/build/docs/automating-builds/github/connect-repo-github).
 
 Copy the linked repository resource name, then in Bash from the project folder run:
 

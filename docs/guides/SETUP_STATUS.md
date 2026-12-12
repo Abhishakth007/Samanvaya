@@ -15,12 +15,15 @@ Last checked: **12 December 2026**. This page distinguishes prepared files from 
 | Storage / build repository | Private `samanvaya-517504-evidence` and `samanvaya-517504-build-source` buckets; `samanvaya` Docker repository created |
 | Software identities | `sam-runtime` and `sam-build` created with the roles documented in `infra/README.md`; no keys downloaded |
 | Google CLI | Installed in ignored local tools directory; user sign-in completed |
-| Cloud Run URL | Not deployed/verified yet |
+| Cloud Run | Build `72c5cf5d-9a60-42d5-81d7-e678f1d3f5e0` succeeded; revision `samanvaya-00001-l6f` is Ready with 100% traffic. Both app test suites passed inside Cloud Build |
+| Endpoint verification | Unresolved: the Google-issued URLs returned a Google routing-level 404 from both the local computer and a Cloud Build probe. Do not call the deployed app usable until health/API/page checks pass |
 | Firebase Auth / rules | Not configured/deployed yet |
 | Model access | No real-project Gemini/Live smoke test yet; model IDs not selected |
-| GitHub | Origin is `ApexIQ/Samanvaya`; initial push pending |
-| Automatic deployment | GitHub connection and Cloud Build trigger not created |
+| GitHub | User selected `Abhishakth007/Samanvaya` as the new repository. The earlier initial commit was already pushed to `ApexIQ/Samanvaya`; that copy has not been deleted |
+| Automatic deployment | Connection `samanvaya-github` exists in Mumbai, awaiting GitHub OAuth/installation. No linked repository or deployment trigger yet |
 | Product features | Supplier records, permissions, agents, extraction, approvals and voice are planned, not implemented |
 | UI | Previous design retained as historical work; redesign is second priority |
 
-Next cloud step: deploy the private starter and record the verified revision here. Then connect GitHub for future deployments. Docker Desktop's daemon is unavailable locally; the actual container build will run in Cloud Build.
+Next cloud steps: finish GitHub authorization for the personal repository, link it and create the main-branch trigger; resolve and verify Cloud Run endpoint access. Docker Desktop's daemon is unavailable locally; the container build passed in Cloud Build.
+
+The connection setup used a custom role with only `secretmanager.secrets.create` and `secretmanager.secrets.setIamPolicy`, granted to Google's managed Cloud Build service agent with a 20-minute expiry. The broader Secret Manager Admin grant was rejected and never applied. Remove the temporary custom-role binding after connection setup; neither application identity received it. Do not store OAuth credentials in this repository.
