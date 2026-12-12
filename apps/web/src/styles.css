@@ -16,10 +16,10 @@
 .sam-kicker{font-size:12px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase}
 .sam-story h1{font-family:Georgia,serif;font-weight:400;letter-spacing:-.04em;font-size:clamp(40px,4.4vw,84px);line-height:1.08;margin:18px 0}
 .sam-story p{max-width:455px;font-size:17px;color:#355c52}
-.sam-story img{width:100%;max-width:720px;align-self:center}
+.sam-story img{width:100%;max-width:720px;aspect-ratio:8/3;align-self:center}
 .sam-entry,.sam-loading{display:grid;place-items:center;padding:32px}
 .sam-loading{align-content:center;min-height:85vh}
-.sam-form{width:100%;max-width:390px;display:grid;gap:19px;align-content:start}
+.sam-form{width:100%;max-width:390px;display:grid;gap:19px;align-content:start;overflow-wrap:anywhere;min-width:0}
 .sam-form h2{margin:0;font-size:32px;line-height:1.14;letter-spacing:-1px;font-weight:630}
 .sam-form p{margin:0;font-size:15px;color:#536763}
 .sam-form label{display:grid;gap:7px;font-size:14px;font-weight:550}
@@ -28,7 +28,7 @@
 .sam-links{display:flex;justify-content:space-between}
 .sam-form .sam-link,.sam-links button{padding:6px 0;border:0;background:none;color:#006958;font-size:14px}
 .sam-form [role=alert]{color:#904212;font-size:14px}
-.sam-account{max-width:1000px;margin:auto}
+.sam-account{max-width:1000px;margin:auto;overflow-wrap:anywhere}
 .sam-account h1{margin-bottom:0;letter-spacing:-1px}
 .sam-account h2{font-size:23px}
 .sam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr));gap:22px;align-items:start;margin-top:30px}

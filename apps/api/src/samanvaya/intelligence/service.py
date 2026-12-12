@@ -349,7 +349,7 @@ class _Run:
             and row.get("status", "published") == "published" and row.get("published_at")
             and row.get("source_revision") and row.get("supplier_id")
         }
-        await self.emit("tool.completed", f"Found {len(offers)} published offers.",
+        await self.emit("tool.completed", "Found one published offer." if len(offers) == 1 else f"Found {len(offers)} published offers.",
                         {key: row["source_revision"] for key, row in offers.items()}, **call)
         now = datetime.now(UTC)
         matches = []
@@ -359,7 +359,7 @@ class _Run:
                 blocked[reason] += 1
             else:
                 matches.append(row)
-        await self.report(f"{len(matches)} offers passed the initial checks.",
+        await self.report("One offer passed the initial checks." if len(matches) == 1 else f"{len(matches)} offers passed the initial checks.",
                           {o["offer_id"]: o["source_revision"] for o in matches})
         return matches
 
@@ -374,7 +374,7 @@ class _Run:
         # One public tool span for the batch. A shared certificate is read only once.
         if ids:
             call = {"tool_name": "read_evidence", "call_id": uuid4().hex}
-            await self.emit("tool.started", f"Checking {len(ids)} linked records.", **call)
+            await self.emit("tool.started", "Checking one linked record." if len(ids) == 1 else f"Checking {len(ids)} linked records.", **call)
             for fid in ids:
                 try:
                     row = await self.gateway.read_evidence(self.context, fid)
@@ -388,7 +388,7 @@ class _Run:
                         and any(fid in o["evidence_ids"] and o["supplier_id"] == row.get("supplier_id")
                                 for o in matches)):
                     files[fid] = row
-            await self.emit("tool.completed", f"Read {len(files)} published evidence records.",
+            await self.emit("tool.completed", "Read one published evidence record." if len(files) == 1 else f"Read {len(files)} published evidence records.",
                             {key: f["source_revision"] for key, f in files.items()}, **call)
         now = datetime.now(UTC)
         eligible, versions = [], {}
@@ -411,8 +411,8 @@ class _Run:
                     versions.update({fid: files[fid]["source_revision"] for fid in offer["evidence_ids"]})
                     continue
             blocked["evidence"] += 1
-        await self.report(f"{len(eligible)} offers passed evidence checks. "
-                          "Supplier records do not establish authenticity.", versions)
+        count = "One offer" if len(eligible) == 1 else f"{len(eligible)} offers"
+        await self.report(f"{count} passed evidence checks. Supplier records do not establish authenticity.", versions)
         return eligible, versions
 
     async def alternatives(
