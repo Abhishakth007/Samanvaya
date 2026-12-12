@@ -60,7 +60,28 @@ The UI first creates a run, opens its event stream, then calls execute. This kee
 
 Persist every public event before streaming it. Sequence numbers increase within a run. Deduplicate by event ID, request missing sequences, and prevent old requirement versions from replacing current results. The event store is Firestore, not a Python global variable. A disconnected stream does not itself grant permission to restart an action.
 
-`task.planned` means assigned. `task.started` means execution began. Never animate planned work as completed. Tool arguments are filtered. Payloads contain task briefs, tool names, source references and result facts—not hidden prompts or private reasoning.
+### Sourcing dispatch and handoffs
+
+Within a sourcing run, `task_id` equals `agent`. The manager has `parent_task_id: null`. Each specialist keeps `parent_task_id: "manager"` even when sending a report to a peer.
+
+1. Creating the run records `run.created`. Execution begins with the manager's `task.started`.
+2. The manager assigns `supplier`, `evidence`, then `alternatives` before interpreting the query. Each assignment emits one `task.planned` with the specialist's ID and its brief in `payload.summary`. Show these tasks as waiting.
+3. Each specialist emits `task.started` only when execution reaches it with its inputs. It sends any downstream handoff, reports to the manager, then emits `task.completed`. The next specialist can now start.
+4. The manager summarizes the result in `task.completed`. The product API checks the proposal before committing `run.completed`. A `run.failed` ends the run even if some tasks are still waiting.
+
+For each `task.reported`, draw the communication from `task_id` to `payload.recipient_task_id`. The following reports occur in order on a successful run.
+
+| Sender | Recipient | Contents of `source_versions` |
+| --- | --- | --- |
+| `supplier` | `evidence` | Matching offers after the initial checks |
+| `supplier` | `manager` | The same matching offers |
+| `evidence` | `alternatives` | Only offers that passed evidence checks |
+| `evidence` | `manager` | Evidence records supporting those offers |
+| `alternatives` | `manager` | Ranked eligible offers |
+
+Each map associates authorized record IDs with their revisions. When nonempty, `payload.source_ids` lists those IDs. An empty result still passes to the next specialist with `source_versions: {}` and no `source_ids`. Use the final proposal for ranking order. Public summaries omit private prompts, reasoning and raw tool arguments.
+
+Pair `tool.started` and `tool.completed` by `run_id` and `payload.call_id`. Both carry the same `payload.tool_name`. The manager calls `interpret_query` only when model interpretation is configured. Supplier calls `search_offers`. Evidence emits one `read_evidence` pair for a batch of distinct linked IDs and skips the tool when there are none. Alternatives ranks locally. A failed gateway call can end with `task.failed` and `run.failed` without a `tool.completed`. Leave dependent tasks unstarted in that case.
 
 ## Voice connection
 

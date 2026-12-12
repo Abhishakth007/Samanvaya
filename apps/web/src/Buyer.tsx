@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { api, download, events, type Session } from './api';
 import Voice from './Voice';
 import './buyer.css';
+import SwarmStage from './SwarmStage';
+import { title, type ActivityEvent } from './swarm';
 
 type Requirement = {
   request_id: string;
@@ -59,25 +61,6 @@ type Evidence = {
   status: 'uploaded' | 'published';
   source_revision: string;
   fields: Record<string, string>;
-};
-
-const agents = {
-  supplier: 'Supplier', evidence: 'Evidence', manager: 'Manager',
-  alternatives: 'Alternatives', documents: 'Documents',
-};
-const labels = {
-  'run.created': 'Run created', 'task.planned': 'Assigned', 'task.started': 'Started',
-  'tool.started': 'Tool started', 'tool.completed': 'Tool finished', 'task.reported': 'Reported',
-  'task.completed': 'Completed', 'task.failed': 'Failed', 'task.superseded': 'Superseded',
-  'run.completed': 'Search complete', 'run.failed': 'Search failed',
-  'source.changed': 'Source changed', 'approval.invalidated': 'Review invalidated',
-};
-type Agent = keyof typeof agents;
-type ActivityEvent = {
-  event_id: string; seq: number; workspace_id: string; run_id: string; requirement_version: number;
-  task_id: string; parent_task_id: string | null; agent: Agent; type: keyof typeof labels;
-  occurred_at: string; source_versions: Record<string, string>;
-  payload: { summary: string; tool_name?: string; source_ids?: string[]; error_code?: string };
 };
 
 const paths = {
@@ -287,66 +270,37 @@ function followRun(session: Session, runId: string, version: number, signal: Abo
   void connect();
 }
 
-function Team({ log, running, complete, connection, replay, replaying, children }: {
+function Team({ log, running, complete, connection, replay, children }: {
   log: ActivityEvent[]; running: boolean; complete: boolean; connection: string;
-  replay: () => void; replaying: boolean; children?: ReactNode;
+  replay: () => void; children?: ReactNode;
 }) {
-  const [paused, setPaused] = useState(false);
   const list = useRef<HTMLOListElement>(null);
-  const follow = useRef(true);
+  const [step, setStep] = useState(-1);
   useEffect(() => {
-    if (!log.length) follow.current = true;
-    if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [log]);
-  const working = new Map<string, Agent>();
-  const finished = new Set<Agent>();
-  for (const event of log) {
-    if (event.type === 'task.started') {
-      finished.delete(event.agent);
-      working.set(event.task_id, event.agent);
-    }
-    if (event.type === 'task.completed') finished.add(event.agent);
-    if (event.type === 'task.failed' || event.type === 'task.superseded') finished.delete(event.agent);
-    if (['task.completed', 'task.failed', 'task.superseded'].includes(event.type)) working.delete(event.task_id);
-    if (['run.completed', 'run.failed'].includes(event.type)) working.clear();
-  }
-  const active = new Set(running ? working.values() : []);
+    const history = list.current;
+    const row = history?.children[step];
+    if (!history || !row || history.matches(':hover, :focus-within') ||
+        history.querySelector('details[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const offset = row.getBoundingClientRect().top - history.getBoundingClientRect().top;
+    history.scrollTop += offset - 4;
+  }, [step]);
   const latest = log.at(-1);
-  const status = children ? 'Ready' : complete ? 'Complete' : running ? 'Searching' : 'Stopped';
-  return <aside className={'by-panel by-team' + (paused || replaying ? ' by-paused' : '')} aria-label="Sourcing team">
-    <div className="by-stage">
-      <div className="by-row">
-        <h2>Sourcing team</h2>
-        <span className="by-status"><i />{status}</span>
-      </div>
-      <div className="by-bots">
-        {(Object.keys(agents) as Agent[]).map(agent => <div key={agent}
-          className={active.has(agent) ? 'by-working' : !children && finished.has(agent) ? 'by-done' : ''}>
-          <img src={'/bots/' + agent + '.png'} alt="" />
-          <span>{agents[agent]}</span>
-          {active.has(agent) ? <small>Working</small> : !children && finished.has(agent) &&
-            <small aria-label="Completed"><Icon name="check" /></small>}
-        </div>)}
-      </div>
-    </div>
+  const calls = log.filter(e => e.type === 'tool.started').length;
+  return <aside className="by-panel by-team" aria-label="Sourcing team">
+    <SwarmStage key={log[0]?.run_id ?? 'standby'} events={children ? [] : log} complete={complete} running={running} onStep={setStep}/>
     {children ?? <div className="by-activity" data-testid="activity">
       <div className="by-row"><h3>Activity</h3>
-        {running && <button className="by-link by-motion" onClick={() => setPaused(p => !p)}>
-          <Icon name={paused ? 'play' : 'pause'} />{paused ? 'Resume' : 'Pause'} motion
-        </button>}
+        <span className="by-metrics">{calls} tool {calls === 1 ? 'call' : 'calls'} · {log.length} events</span>
       </div>
       {connection && <p role="status">{connection} {connection.includes('incomplete') &&
         <button className="by-link" onClick={replay}>Reload activity</button>}</p>}
       {!log.length && <p>{running ? 'Waiting for the first task…' : 'No activity recorded.'}</p>}
-      <div className="by-sr" role="status">{latest && agents[latest.agent] + ' · ' + latest.payload.summary}</div>
-      <ol ref={list} tabIndex={0} aria-label="Task history" onScroll={e => {
-        const el = e.currentTarget;
-        follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 32;
-      }}>
-        {log.map(e => <li key={e.event_id} data-event={e.type}>
+      <div className="by-sr" role="status">{latest && title(latest) + ' · ' + latest.payload.summary}</div>
+      <ol ref={list} tabIndex={0} aria-label="Task history">
+        {log.map((e, i) => <li key={e.event_id} data-event={e.type} aria-current={step === i ? 'step' : undefined}>
           <details>
             <summary>
-              <strong>{agents[e.agent]}</strong> <span>{labels[e.type]}</span>
+              <strong>{title(e)}</strong> <span>{e.payload.tool_name}</span>
               <time dateTime={e.occurred_at}>{new Date(e.occurred_at).toLocaleTimeString('en-GB')}</time>
               <p>{e.payload.summary}</p>
             </summary>
@@ -354,6 +308,7 @@ function Team({ log, running, complete, connection, replay, replaying, children 
               <dt>Task</dt><dd>{e.task_id}</dd>
               {e.parent_task_id && <><dt>Parent</dt><dd>{e.parent_task_id}</dd></>}
               {e.payload.tool_name && <><dt>Tool</dt><dd>{e.payload.tool_name}</dd></>}
+              {e.payload.call_id && <><dt>Call ID</dt><dd>{e.payload.call_id}</dd></>}
               {e.payload.error_code && <><dt>Error</dt><dd>{e.payload.error_code}</dd></>}
               {e.payload.source_ids?.length ? <><dt>Sources</dt><dd>{e.payload.source_ids.join(', ')}</dd></> : null}
               {Object.entries(e.source_versions).map(([id, revision]) =>
@@ -570,7 +525,6 @@ function Desk({ session }: { session: Session }) {
   const [phase, setPhase] = useState<'idle' | 'saving' | 'running'>('idle');
   const [log, setLog] = useState<ActivityEvent[]>([]);
   const [connection, setConnection] = useState('');
-  const [replaying, setReplaying] = useState(false);
   const [run, setRun] = useState<string>();
   const [proposal, setProposal] = useState<Proposal>();
   const [approval, setApproval] = useState<Approval>();
@@ -615,7 +569,6 @@ function Desk({ session }: { session: Session }) {
 
   function resetResults() {
     controller.current?.abort();
-    setReplaying(false);
     setRun(undefined);
     setLog([]);
     setConnection('');
@@ -705,7 +658,7 @@ function Desk({ session }: { session: Session }) {
           onClick={() => setDrafts(true)}><Icon name="drafts" />Saved drafts</button>
       </div>
     </div>
-    <div ref={layout} className={'by-layout' + (running ? ' by-running' : '')}>
+    <div ref={layout} className={'by-layout' + (!editing ? ' by-running' : '')}>
       <div className="by-main">
         {editing ? <RequestForm key={requirement?.request_id ?? 'new'} session={session} previous={requirement}
           seed={seed} saving={phase === 'saving'} onSubmit={search}
@@ -740,8 +693,8 @@ function Desk({ session }: { session: Session }) {
           </div>)}
         </div>}
       </div>
-      <Team log={log} running={running} complete={!!proposal} connection={connection} replaying={replaying}
-        replay={() => { if (run && requirement) { setReplaying(true); watch(run, requirement); } }}>
+      <Team log={log} running={running} complete={!!proposal} connection={connection}
+        replay={() => { if (run && requirement) { watch(run, requirement); } }}>
         {editing ? <Catalogue session={session} select={o => setSeed({ ...o })} /> : null}
       </Team>
     </div>

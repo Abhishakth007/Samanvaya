@@ -1,4 +1,29 @@
-# Samanvaya robot gesture study
+# Samanvaya agent animation
+
+The application uses [swarm.blend](../assets/swarm.blend) for the manager,
+supplier, evidence, alternatives and documents gestures. The three one-second
+sequences start at frames 1, 21 and 41. The scene uses 20 fps, Cycles, 20 samples
+and a 1600 × 320 transparent strip. All five actors share a camera and lighting.
+
+To rebuild from the original lineup, use Blender 5.2 with an OptiX device
+and Python with the dependencies in `requirements.txt`. From the repository root run
+
+```sh
+blender -b --python-exit-code 1 -P design/blender/swarm.py
+python design/blender/pack_swarm.py
+```
+
+The builder saves a new editable scene and 60 strips under `.cache/swarm/`.
+Review the output before replacing the versioned scene. The packer checks every
+cell for clipped silhouettes and writes five WebP sheets under `apps/web/public/bots/`.
+Each sheet has five columns of 240 px tiles and twelve rows. The browser
+draws the selected pose on a canvas. It can pause motion, step through
+recorded events and use static poses for reduced motion.
+
+The sign-in sample replays a local search. Authenticated sourcing runs use
+workspace events. Document extraction has a separate trigger in Supplier.
+
+## Original robot gesture study
 
 12 December 2026. Changes confined to `design/blender/` and `design/assets/`.
 

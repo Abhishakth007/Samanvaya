@@ -251,6 +251,18 @@ def test_catalogue_evidence_and_workspaces(client):
     result = search(client, required_evidence=["Quality"])
     assert result["candidate_offer_ids"] == [OFFER]
     assert result["source_versions"] == {FILE: "file1", OFFER: "rev1"}
+    events = replay(client, result["run_id"])
+    reports = {(e["task_id"], e["payload"]["recipient_task_id"]): e
+               for e in events if e["type"] == "task.reported"}
+    matches = reports["supplier", "evidence"]
+    eligible = reports["evidence", "alternatives"]
+    assert matches["source_versions"] == {OFFER: "rev1", "unlinked": "rev1"}
+    assert set(matches["payload"]["source_ids"]) == {OFFER, "unlinked"}
+    assert eligible["source_versions"] == {OFFER: "rev1"}
+    assert eligible["payload"]["source_ids"] == [OFFER]
+    assert reports["supplier", "manager"]["source_versions"] == matches["source_versions"]
+    assert reports["evidence", "manager"]["source_versions"] == {FILE: "file1"}
+    assert reports["alternatives", "manager"]["source_versions"] == eligible["source_versions"]
     assert search(client, required_evidence=["Qual"])["offers"] == []
     assert client.post(BASE + "/approvals", json={
         "run_id": result["run_id"], "offer_id": "over-budget",
@@ -320,6 +332,28 @@ def test_agent_cannot_override_context_or_price_constraints(client, monkeypatch)
     assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 409
     assert store.get("local", "runs", rid)["status"] == "failed"
     assert client.post(BASE + "/approvals", json={"run_id": rid, "offer_id": OFFER}).status_code == 409
+
+
+def test_failed_evidence_read_leaves_alternatives_planned(client, monkeypatch):
+    seed(evidence_ids=[FILE], evidence_revisions={FILE: "file1"})
+    _, rid = plan(client)
+
+    async def unavailable(self, context, file_id):
+        raise RuntimeError("private record")
+
+    monkeypatch.setattr(sourcing.SourcingGateway, "read_evidence", unavailable)
+    response = client.post(f"{BASE}/runs/{rid}/execute", json={})
+    assert response.status_code == 503
+    events = replay(client, rid)
+    assert [e["type"] for e in events if e["agent"] == "alternatives"] == ["task.planned"]
+    assert [e["payload"]["recipient_task_id"] for e in events if e["type"] == "task.reported"] == [
+        "evidence", "manager",
+    ]
+    assert [(e["type"], e["agent"]) for e in events[-3:]] == [
+        ("tool.started", "evidence"), ("task.failed", "evidence"), ("run.failed", "manager"),
+    ]
+    assert events[-3]["payload"]["tool_name"] == "read_evidence"
+    assert "private record" not in response.text + str(events)
 
 
 @pytest.mark.parametrize("problem,status", [("budget", 429), ("service", 503), ("timeout", 503)])

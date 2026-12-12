@@ -1,15 +1,15 @@
 {
   "v":1,
-  "event_id":"event-demo-3",
-  "seq":3,
+  "event_id":"event-demo-8",
+  "seq":8,
   "run_id":"run-demo-1",
-  "task_id":"task-supplier-1",
-  "parent_task_id":"task-manager-1",
+  "task_id":"supplier",
+  "parent_task_id":"manager",
   "workspace_id":"workspace-demo",
   "type":"tool.completed",
   "agent":"supplier",
   "occurred_at":"2026-12-12T06:00:00Z",
   "requirement_version":1,
   "source_versions":{"offer-kaveri":"revision-12"},
-  "payload":{"summary":"Kaveri reports 6,000 units available. Supplier observation requires freshness review.","tool_name":"search_offers","call_id":"call-demo-1","source_ids":["offer-kaveri"]}
+  "payload":{"summary":"Found one published offer.","tool_name":"search_offers","call_id":"call-demo-1","source_ids":["offer-kaveri"]}
 }

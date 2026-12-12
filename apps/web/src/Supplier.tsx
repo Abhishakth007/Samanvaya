@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api, download, type Session } from './api';
+import BotMotion, { useReducedMotion } from './BotMotion';
 import './supplier.css';
 
 type Fields = Record<string, string>;
@@ -55,6 +56,8 @@ const icons = {
   file: 'M6 2h8l5 5v15H5V2h1m8 0v6h5M9 12h6m-6 4h4',
   box: 'M3 7l9-5 9 5v10l-9 5-9-5Zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5',
   edit: 'm4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1Zm10-10 4 4',
+  pause: 'M8 5v14m8-14v14',
+  play: 'M7 4v16l12-8Z',
 };
 function Icon({ name }: { name: keyof typeof icons }) {
   return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
@@ -119,6 +122,7 @@ function toFields(rows: Pair[]) {
 function FieldsEditor({ rows, onChange, extraction }: {
   rows: Pair[]; onChange: (rows: Pair[]) => void; extraction?: Extraction;
 }) {
+  const id = useId();
   function update(i: number, patch: Partial<Pair>) {
     onChange(rows.map((row, index) => i === index ? { ...row, ...patch } : row));
   }
@@ -127,15 +131,16 @@ function FieldsEditor({ rows, onChange, extraction }: {
       const pages = source && extraction && Object.hasOwn(extraction.page_references, source)
         ? extraction.page_references[source] : undefined;
       const uncertain = source && extraction?.uncertain_fields.includes(source);
+      const sourceId = source && extraction ? id + '-' + i : undefined;
       return <div key={i} className="sp-pair">
         <input aria-label={'Field name ' + (i + 1)} placeholder="Field name" value={key}
           onChange={e => update(i, { key: e.target.value })} />
         <textarea aria-label={'Value for ' + (key || 'field ' + (i + 1))} placeholder="Value" value={value}
-          rows={value.length > 45 || value.includes('\n') ? 3 : 1}
+          aria-describedby={sourceId} rows={value.length > 45 || value.includes('\n') ? 3 : 1}
           onChange={e => update(i, { value: e.target.value })} />
         <button type="button" className="sp-icon" aria-label={'Remove ' + (key || 'field ' + (i + 1))}
           onClick={() => onChange(rows.filter((_, index) => index !== i))}><Icon name="close" /></button>
-        {source && extraction && <small>{source} · {pages?.length ? 'Page ' + pages.join(', ') : 'No page reference'}
+        {sourceId && <small id={sourceId}>{source} · {pages?.length ? 'Page ' + pages.join(', ') : 'No page reference'}
           {uncertain && <strong className="sp-warning"> · Uncertain</strong>}</small>}
       </div>;
     })}
@@ -144,10 +149,51 @@ function FieldsEditor({ rows, onChange, extraction }: {
   </>;
 }
 
-function Dialog({ title, children, close, busy, error }: {
-  title: string; children: ReactNode; close: () => void; busy: string; error: string;
+const extractionTask = 'Extracting suggested fields…';
+const documentProfileVersion = 1;
+type DocumentStage = 'off' | 'idle' | 'pending' | Extraction;
+
+function DocumentsAgent({ stage }: { stage: DocumentStage }) {
+  const [paused, setPaused] = useState(false);
+  const reduced = useReducedMotion();
+  const result = typeof stage === 'object' ? stage : null;
+  const action = result ? 'report' : stage === 'pending' ? 'work' : 'rest';
+  const status = typeof stage === 'object' ? 'Draft ready' : { pending: 'Requested', off: 'Off', idle: 'Idle' }[stage];
+  const count = result ? Object.keys(result.suggested_fields).length : 0;
+  const motionLabel = paused ? 'Resume agent animation' : 'Pause agent animation';
+  return <section className="sp-agent" data-action={action} aria-label="Document extraction">
+    <div className="sp-agent-art" aria-hidden="true">
+      <BotMotion className="sp-agent-bot" role="documents" action={action} paused={action === 'rest' || reduced || paused} />
+    </div>
+    <div role="status" aria-atomic="true">
+      <div className="sp-agent-heading">
+        <h3>Documents agent</h3>
+        <span>{status}</span>
+      </div>
+      {stage === 'off' && <p>AI extraction is off. Enter fields manually from the original.</p>}
+      {stage === 'idle' && <p>The agent runs only when you choose <strong>Extract fields</strong>. Manual entry skips AI.</p>}
+      {stage === 'pending' && <p>{extractionTask}</p>}
+      {result && <p>
+        {count ? count + (count === 1 ? ' suggestion' : ' suggestions') : 'No suggestions'} returned
+        {result.uncertain_fields.length > 0 && <> · {result.uncertain_fields.length} flagged as uncertain</>}
+      </p>}
+      {action !== 'rest' && <div className="sp-agent-call">
+        <code>extract_document</code> · Profile v{documentProfileVersion}
+        {result && <span>Tool used · <code>read_document</code></span>}
+      </div>}
+    </div>
+    {action === 'work' && !reduced && <button className="sp-icon" type="button"
+      aria-label={motionLabel} title={motionLabel} onClick={() => setPaused(value => !value)}>
+      <Icon name={paused ? 'play' : 'pause'} />
+    </button>}
+  </section>;
+}
+
+function Dialog({ title, children, close, busy, error, stage }: {
+  title: string; children: ReactNode; close: () => void; busy: string; error: string; stage?: DocumentStage;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const extracting = stage === 'pending';
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -156,13 +202,16 @@ function Dialog({ title, children, close, busy, error }: {
   useEffect(() => {
     ref.current?.querySelector('.sp-scroll')?.scrollTo(0, 0);
     ref.current?.querySelector<HTMLElement>('h2')?.focus();
-  }, [title]);
+  }, [title, extracting]);
   return <dialog ref={ref} aria-labelledby="sp-heading" onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <div className="sp-heading"><h2 id="sp-heading" tabIndex={-1}>{title}</h2>
       <button type="button" className="sp-icon" aria-label="Close" disabled={!!busy} onClick={close}><Icon name="close" /></button>
     </div>
-    <div className="sp-scroll"><fieldset disabled={!!busy}>{children}</fieldset></div>
-    {(error || busy) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>{error || busy}</div>}
+    <div className="sp-scroll">
+      {stage && <DocumentsAgent stage={stage} />}
+      <fieldset disabled={!!busy}>{children}</fieldset>
+    </div>
+    {(error || (busy && !extracting)) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>{error || busy}</div>}
   </dialog>;
 }
 
@@ -370,14 +419,17 @@ function ReviewEvidence({ file, extraction, manual, save, submit }: {
     <div className="sp-body">
       <DocumentInfo file={file} save={save} />
       <div className="sp-section">
-        <h3>{manual ? 'Document fields' : 'Suggested fields'}</h3>
+        <h3>{manual ? 'Manual entry' : 'Review document fields'}</h3>
         <p>Check each value against the original. Leave unknown values blank. Publication confirms your review only. It does not verify authenticity.</p>
         <FieldsEditor rows={rows} extraction={extraction} onChange={next => { setRows(next); setReviewed(false); }} />
       </div>
       <label className="sp-check"><input type="checkbox" required checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
         I reviewed these fields against the original document.</label>
     </div>
-    <div className="sp-footer"><button className="sp-primary" disabled={!reviewed}>Publish evidence</button></div>
+    <div className="sp-footer">
+      <span className="sp-review-state" role="status">{reviewed ? 'Review confirmed' : 'Review required'}</span>
+      <button className="sp-primary" disabled={!reviewed}>Publish evidence</button>
+    </div>
   </form>;
 }
 
@@ -605,8 +657,10 @@ function Catalogue({ session, supplierId, select }: {
     });
   }
   function extract(file: Evidence, manual: boolean) {
-    return run(manual ? 'Preparing fields…' : 'Extracting suggested fields…', async () => {
-      const extraction = await api<Extraction>(session, '/extractions', { file_id: file.file_id, profile_version: 1, manual });
+    return run(manual ? 'Preparing manual entry…' : extractionTask, async () => {
+      const extraction = await api<Extraction>(session, '/extractions', {
+        file_id: file.file_id, profile_version: documentProfileVersion, manual,
+      });
       if (file.file_id !== extraction.file_id || file.source_revision !== extraction.source_revision)
         throw Error('The document changed. Close this window and refresh before reviewing it.');
       open({ kind: 'fields', file, extraction, manual });
@@ -629,7 +683,8 @@ function Catalogue({ session, supplierId, select }: {
   }
 
 
-  function renderPanel(current: Panel): [string, ReactNode] {
+  function renderPanel(current: Panel): [string, ReactNode, DocumentStage?] {
+    const standby = session.extraction ? 'idle' : 'off';
     switch (current.kind) {
       case 'edit':
         return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
@@ -644,28 +699,27 @@ function Catalogue({ session, supplierId, select }: {
           open({ kind: 'import', rows: parseCsv(await file.text(), supplierId, name) });
         })} open={({ row, edit }) => open({ kind: 'edit', value: edit, row, batch: current.rows })} />];
       case 'upload':
-        return ['Upload evidence', <UploadForm submit={upload} />];
+        return ['Upload evidence', <UploadForm submit={upload} />, standby];
       case 'document': {
         const { file } = current;
         return [file.status === 'published' ? 'Published evidence' : 'Review document', <>
           <div className="sp-body">
             <DocumentInfo file={file} save={() => original(file)} />
-            {file.status === 'published' ? <>
+            {file.status === 'published' && <>
               <Details fields={file.fields} />
               <p>Supplier reviewed. Publishing corrections creates a new revision.</p>
-            </> : <p>{session.extraction ? 'Extract suggested fields for review or enter them yourself.' :
-              'Automatic extraction is off. Enter fields from the original document to continue.'}</p>}
+            </>}
           </div>
           <div className="sp-footer">
             <button className={session.extraction ? '' : 'sp-primary'} onClick={() => extract(file, true)}>
-              {file.status === 'published' ? 'Edit fields' : 'Enter manually'}</button>
+              {file.status === 'published' ? 'Edit manually' : 'Enter manually'}</button>
             {session.extraction && <button className="sp-primary" onClick={() => extract(file, false)}>Extract fields</button>}
           </div>
-        </>];
+        </>, busy === extractionTask ? 'pending' : standby];
       }
       case 'fields':
         return ['Review evidence', <ReviewEvidence {...current} save={() => original(current.file)}
-          submit={rows => confirmFields(current.extraction, rows)} />];
+          submit={rows => confirmFields(current.extraction, rows)} />, current.manual ? undefined : current.extraction];
     }
   }
 
@@ -676,7 +730,7 @@ function Catalogue({ session, supplierId, select }: {
     [f.name, f.reference, f.scope, ...Object.values(f.fields)].some(s => s.toLowerCase().includes(term)));
   const total = documents ? files.length : offers.length;
   const visible = documents ? visibleFiles.length : visibleOffers.length;
-  const [title, content] = panel ? renderPanel(panel) : ['', null];
+  const [title, content, stage] = panel ? renderPanel(panel) : ['', null];
   const add = () => open(documents ? { kind: 'upload' } : { kind: 'edit', value: startEdit(name) });
   const action = documents ? 'Upload evidence' : 'Add product';
   const ready = !loading && !loadError;
@@ -730,6 +784,6 @@ function Catalogue({ session, supplierId, select }: {
           <ProductTable offers={visibleOffers} edit={(offer, stock) =>
             open({ kind: 'edit', value: startEdit(name, offer), original: offer, stock })} />}
     </div>
-    {panel && <Dialog title={title} busy={busy} error={error} close={close}>{content}</Dialog>}
+    {panel && <Dialog title={title} busy={busy} error={error} close={close} stage={stage}>{content}</Dialog>}
   </div>;
 }

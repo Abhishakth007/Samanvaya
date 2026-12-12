@@ -100,6 +100,59 @@
 .sp .sp-heading { padding: 12px 14px 12px var(--pad); flex-wrap: nowrap; border-bottom: 1px solid var(--line); }
 .sp .sp-heading h2:focus { outline: none; }
 .sp .sp-scroll { overflow: auto; overscroll-behavior: contain; }
+.sp .sp-agent {
+  --mint: #62e5c4;
+  --lilac: #d1c1ff;
+  --bot: clamp(104px, 25vw, 148px);
+  display: grid;
+  grid-template-columns: var(--bot) 1fr;
+  align-items: center;
+  gap: 14px;
+  position: relative;
+  background: radial-gradient(ellipse 190px 150px at 14% 55%, #373e5a, transparent),
+    radial-gradient(ellipse at 100% 120%, #103c40, transparent 60%), #0b2029;
+  color: #fffaf1;
+  padding: 6px var(--pad) 6px 12px;
+}
+.sp .sp-agent-art {
+  position: relative;
+  background: radial-gradient(circle, #d1c1ff45 1px, transparent 1.2px) center / 16px 16px;
+}
+.sp .sp-agent-art::before {
+  content: '';
+  position: absolute;
+  inset: 82% 12% 1%;
+  border: 1px solid #d1c1ff52;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #060f1c 5%, #bca4ff36 65%, transparent 70%);
+}
+.sp .sp-agent[data-action=work] .sp-agent-art::before {
+  border-color: var(--mint);
+  box-shadow: 0 0 16px #62e5c44d, inset 0 0 10px #62e5c457;
+}
+.sp .sp-agent-bot { display: block; position: relative; width: var(--bot); height: var(--bot); object-fit: contain; }
+.sp .sp-agent [role=status] { padding-block: 16px; }
+.sp .sp-agent-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.sp .sp-agent h3 { font-size: 1.15rem; color: inherit; }
+.sp .sp-agent-heading span {
+  display: inline-flex; align-items: center; gap: 7px; color: var(--lilac);
+  font-size: .72rem; font-weight: 650; text-transform: uppercase; letter-spacing: .08em;
+}
+.sp .sp-agent-heading span::before {
+  content: ''; width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%;
+}
+.sp .sp-agent:not([data-action=rest]) .sp-agent-heading { padding-right: 27px; }
+.sp .sp-agent:not([data-action=rest]) .sp-agent-heading span { color: var(--mint); }
+.sp .sp-agent:not([data-action=rest]) .sp-agent-heading span::before { background: currentColor; }
+.sp .sp-agent p { color: #dbe6e5; font-size: .9rem; margin-top: 7px; }
+.sp .sp-agent strong { color: var(--mint); font-weight: 600; }
+.sp .sp-agent-call { color: #c0d3d5; font-size: .8rem; margin-top: 9px; }
+.sp .sp-agent-call span { display: block; }
+.sp .sp-agent-call code { color: var(--lilac); font-family: ui-monospace, Consolas, monospace; }
+.sp .sp-agent .sp-icon { position: absolute; top: 5px; right: 5px; color: #fffaf1; border-radius: 50%; }
+.sp .sp-agent .sp-icon:not(:disabled):hover { background: #ffffff18; color: var(--mint); border-color: transparent; }
+.sp .sp-agent .sp-icon:focus-visible { outline-color: var(--mint); }
+.sp .sp-review-state { margin-right: auto; color: var(--muted); font-size: .84rem; font-weight: 600; }
 .sp .sp-body { padding: var(--pad); display: grid; gap: 18px; }
 .sp .sp-body h3 + p, .sp .sp-body .sp-badge + h3 { margin-top: 6px; }
 .sp .sp-footer {
@@ -156,4 +209,11 @@
   .sp tr { grid-template-columns: 1fr; }
   .sp .sp-tabs { gap: 10px; }
   .sp .sp-tabs button { font-size: .85rem; gap: 5px; }
+}
+@media (max-width: 480px) {
+  .sp .sp-agent { --bot: 90px; padding-left: 4px; gap: 7px; }
+  .sp .sp-agent-heading { flex-direction: column; align-items: flex-start; }
+  .sp .sp-agent h3 { font-size: 1rem; }
+  .sp .sp-agent p { font-size: .85rem; }
+  .sp .sp-agent-call code { display: inline-block; }
 }

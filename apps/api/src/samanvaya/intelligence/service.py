@@ -6,6 +6,7 @@ import os
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, localcontext
@@ -275,7 +276,12 @@ def _evidence_labels(file: dict, offer: _CatalogueOffer, now: datetime) -> set[s
     return {_label(value) for value in labels} - {""}
 
 
-_Agent = Literal["manager", "supplier", "evidence", "alternatives"]
+_Specialist = Literal["supplier", "evidence", "alternatives"]
+_Agent = Literal["manager", _Specialist]
+
+
+def _offer_versions(offers: list[_CatalogueOffer]) -> dict[str, str]:
+    return {o["offer_id"]: o["source_revision"] for o in offers}
 
 
 @dataclass
@@ -287,20 +293,38 @@ class _Run:
     agent: _Agent = "manager"
 
     async def emit(self, kind: str, summary: str, versions: dict[str, str] | None = None,
-                   **payload: object) -> None:
+                   *, agent: _Agent | None = None, **payload: object) -> None:
+        agent = agent or self.agent
         if versions:
             payload["source_ids"] = list(versions)
         await self.gateway.emit_event(self.context, {
             "run_id": self.run_id, "requirement_version": self.req["requirement_version"],
-            "type": kind, "agent": self.agent, "task_id": self.agent,
-            "parent_task_id": None if self.agent == "manager" else "manager",
+            "type": kind, "agent": agent, "task_id": agent,
+            "parent_task_id": None if agent == "manager" else "manager",
             "source_versions": dict(versions or {}), "payload": {"summary": summary, **payload},
         })
 
-    async def assign(self, agent: _Agent, brief: str, activity: str) -> None:
-        self.agent = agent
-        await self.emit("task.planned", brief)
-        await self.emit("task.started", activity)
+    async def dispatch[**P, T](
+        self, agent: _Specialist, brief: str, activity: str, work: Callable[P, Awaitable[T]],
+    ) -> Callable[P, Awaitable[T]]:
+        """Assign now, keeping the manager active until the task receives its inputs."""
+        await self.emit("task.planned", brief, agent=agent)
+
+        async def start(*args: P.args, **kwargs: P.kwargs) -> T:
+            self.agent = agent
+            await self.emit("task.started", activity)
+            return await work(*args, **kwargs)
+
+        return start
+
+    async def handoff(self, recipient: Literal["evidence", "alternatives"], description: str,
+                      versions: dict[str, str]) -> None:
+        target = recipient.capitalize()
+        count = "one" if len(versions) == 1 else str(len(versions))
+        noun = "offer" if len(versions) == 1 else "offers"
+        summary = (f"Sent {count} {description} {noun} to {target}." if versions
+                   else f"No {description} offers for {target}.")
+        await self.emit("task.reported", summary, versions, recipient_task_id=recipient)
 
     async def report(self, summary: str, versions: dict[str, str]) -> None:
         await self.emit("task.reported", summary, versions, recipient_task_id="manager")
@@ -338,8 +362,6 @@ class _Run:
         return selected
 
     async def suppliers(self, terms: set[str], blocked: Counter) -> list[_CatalogueOffer]:
-        await self.assign("supplier", "Check supplier offers against the request.",
-                          "Checking products, stock, base cost, freshness and lead time.")
         call = {"tool_name": "search_offers", "call_id": uuid4().hex}
         await self.emit("tool.started", "Searching the published catalogue.", **call)
         rows = cast(list[_CatalogueOffer], await self.gateway.search_offers(self.context, self.req))
@@ -359,15 +381,15 @@ class _Run:
                 blocked[reason] += 1
             else:
                 matches.append(row)
-        await self.report("One offer passed the initial checks." if len(matches) == 1 else f"{len(matches)} offers passed the initial checks.",
-                          {o["offer_id"]: o["source_revision"] for o in matches})
+        versions = _offer_versions(matches)
+        count = "One offer" if len(matches) == 1 else f"{len(matches)} offers"
+        await self.handoff("evidence", "matching", versions)
+        await self.report(f"{count} passed the initial checks.", versions)
         return matches
 
     async def evidence(
         self, matches: list[_CatalogueOffer], blocked: Counter,
     ) -> tuple[list[_CatalogueOffer], dict[str, str]]:
-        await self.assign("evidence", "Check linked evidence against the request.",
-                          "Checking supplier ownership, publication, coverage and dates.")
         required = {_label(item) for item in self.req["required_evidence"]}
         files = {}
         ids = sorted({fid for offer in matches for fid in offer["evidence_ids"]})
@@ -412,29 +434,40 @@ class _Run:
                     continue
             blocked["evidence"] += 1
         count = "One offer" if len(eligible) == 1 else f"{len(eligible)} offers"
+        await self.handoff("alternatives", "eligible", _offer_versions(eligible))
         await self.report(f"{count} passed evidence checks. Supplier records do not establish authenticity.", versions)
         return eligible, versions
 
     async def alternatives(
         self, offers: list[_CatalogueOffer], blocked: Counter,
     ) -> list[_CatalogueOffer]:
-        await self.assign("alternatives", "Compare eligible options without substitutions.",
-                          "Ranking by base cost, then shorter lead time.")
         ranked = sorted(offers, key=lambda o: (o["price_minor"], o["lead_days"], o["offer_id"]))
         summary = "One eligible offer." if len(ranked) == 1 else f"{len(ranked)} eligible offers."
         if blocked:
             summary += " Excluded by " + ", ".join(f"{k} ({n})" for k, n in sorted(blocked.items())) + "."
-        await self.report(summary, {o["offer_id"]: o["source_revision"] for o in ranked})
+        await self.report(summary, _offer_versions(ranked))
         return ranked
 
     async def execute(self) -> SourcingProposal:
         await self.emit("task.started", "Coordinating checks for this request version.")
+        supplier = await self.dispatch(
+            "supplier", "Check supplier offers against the request.",
+            "Checking products, stock, base cost, freshness and lead time.", self.suppliers,
+        )
+        evidence = await self.dispatch(
+            "evidence", "Check linked evidence for matching offers.",
+            "Checking supplier ownership, publication, coverage and dates.", self.evidence,
+        )
+        alternatives = await self.dispatch(
+            "alternatives", "Compare eligible options without substitutions.",
+            "Ranking by base cost, then shorter lead time.", self.alternatives,
+        )
         blocked = Counter()
         terms = await self.interpret()
-        matches = await self.suppliers(terms, blocked)
-        eligible, versions = await self.evidence(matches, blocked)
-        ranked = await self.alternatives(eligible, blocked)
-        versions.update({o["offer_id"]: o["source_revision"] for o in ranked})
+        matches = await supplier(terms, blocked)
+        eligible, versions = await evidence(matches, blocked)
+        ranked = await alternatives(eligible, blocked)
+        versions.update(_offer_versions(ranked))
         unknown = ["freight", "tax", "delivery to destination"]
         if ranked:
             summary = ("One eligible offer." if len(ranked) == 1 else

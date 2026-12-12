@@ -10,13 +10,13 @@
 .sam-company{margin-left:auto;font-size:14px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sam-bar button,.sam-loading button{border:1px solid #d1dcd8;border-radius:7px;background:white;padding:7px 13px;font-size:13px}
 .sam-body{padding-top:32px;padding-bottom:64px}
-.sam-login{display:grid;grid-template-columns:1.07fr 1fr;min-height:100dvh;background:white}
-.sam-story{display:flex;flex-direction:column;justify-content:space-between;padding:7vh 6vw 4vh;background:#e3efe8;color:#113e35}
-.sam-story>div{padding:8vh 0 0}
-.sam-kicker{font-size:12px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase}
-.sam-story h1{font-family:Georgia,serif;font-weight:400;letter-spacing:-.04em;font-size:clamp(40px,4.4vw,84px);line-height:1.08;margin:18px 0}
-.sam-story p{max-width:455px;font-size:17px;color:#355c52}
-.sam-story img{width:100%;max-width:720px;aspect-ratio:8/3;align-self:center}
+.sam-login{display:grid;grid-template-columns:1.25fr 1fr;min-height:100dvh;background:white}
+.sam-story{display:grid;align-content:center;gap:clamp(20px,3.8vh,42px);padding:5vh 6vw;background:#e5efe9;color:#113e35;min-width:0}
+.sam-lead h1{font-family:Georgia,serif;font-weight:400;letter-spacing:-.05em;font-size:clamp(36px,3.7vw,70px);line-height:1.04;margin:0}
+.sam-lead h1 span{color:#d7893b}
+.sam-lead p{max-width:505px;font-size:16px;line-height:1.52;color:#355c52;margin:14px 0 0}
+.sam-story .sw-shell{border-radius:22px;overflow:hidden;box-shadow:0 18px 34px -18px #0d453867}
+.sam-story :is(.sam-lead,.sw-shell,.sam-brand){width:100%;max-width:710px;justify-self:center}
 .sam-entry,.sam-loading{display:grid;place-items:center;padding:32px}
 .sam-loading{align-content:center;min-height:85vh}
 .sam-form{width:100%;max-width:390px;display:grid;gap:19px;align-content:start;overflow-wrap:anywhere;min-width:0}
@@ -42,8 +42,10 @@
 .sam-bar nav a{padding:8px 0 11px}
 .sam-company{display:none}.sam-bar button{margin-left:auto}
 .sam-body{padding:20px 16px 44px}
-.sam-login{grid-template-columns:1fr;align-content:start}
-.sam-story{padding:22px 24px;flex-direction:row;align-items:center}
-.sam-story>div{display:none}.sam-story img{width:36%;max-width:180px}
-.sam-entry{padding:10vh 26px 32px}.sam-grid .sam-form{padding:18px}
+.sam-login{grid-template-columns:minmax(0,1fr);align-content:start}
+.sam-story{display:contents}
+.sam-story .sam-brand{padding:20px 24px;grid-row:1}
+.sam-lead{display:none}
+.sam-story .sw-shell{grid-row:3;width:calc(100% - 28px);margin-bottom:22px}
+.sam-entry{grid-row:2;padding:16px 26px 32px}.sam-grid .sam-form{padding:18px}
 }

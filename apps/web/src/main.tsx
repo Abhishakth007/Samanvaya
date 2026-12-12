@@ -3,6 +3,8 @@ import {createRoot} from 'react-dom/client'
 import {createUserWithEmailAndPassword,sendEmailVerification,sendPasswordResetEmail,signInWithEmailAndPassword,signOut,type Auth} from 'firebase/auth'
 import {connect,api,me,type Session} from './api'
 import './styles.css'
+import SwarmStage from './SwarmStage'
+import {sample} from './sample'
 import Buyer from './Buyer'
 import Supplier from './Supplier'
 
@@ -44,10 +46,11 @@ function Login({auth,ready}:{auth:Auth,ready:(s:Session)=>void}){
     }finally{setBusy(false)}
   }
   return <main className="sam-login">
-    <div className="sam-story"><Brand/><div><span className="sam-kicker">Sourcing workspace</span>
-      <h1>Find the right supplier.<br/>See what backs<br/>each offer.</h1>
-      <p>Compare published stock, check certificates and review a quotation request with your team.</p></div>
-      <img src="/bots/team.png" alt="Samanvaya’s sourcing assistants" /></div>
+    <div className="sam-story"><Brand/>
+      <div className="sam-lead"><h1>Meet your sourcing team<span>.</span></h1>
+      <p>Watch the manager assign checks, compare offers and trace each answer to supplier records.</p></div>
+      <SwarmStage events={sample} sample/>
+    </div>
     <div className="sam-entry"><form className="sam-form" onSubmit={submit}>
       <h2>{{login:'Welcome back',signup:'Create your workspace',verify:'Check your inbox',reset:'Reset your password'}[mode]}</h2>
       <p>{mode==='verify'?'Use the link sent to '+email+' and return here to continue.':mode==='signup'?'Your workspace starts private. You can add buyers and suppliers later.':mode==='reset'?'Enter the email address for your account.':'Sign in to your sourcing workspace.'}</p>

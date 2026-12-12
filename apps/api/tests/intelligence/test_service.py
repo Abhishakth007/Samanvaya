@@ -93,24 +93,56 @@ def test_comparison_order_and_public_events():
     assert {"freight", "tax", "stock observation time"} <= set(result["unresolved_fields"])
 
     events = gateway.events
-    assert events[0]["agent"] == events[-1]["agent"] == "manager"
+    assert [(e["type"], e["task_id"], e["payload"].get("recipient_task_id"))
+            for e in events if e["type"].startswith("task.")] == [
+        ("task.started", "manager", None),
+        ("task.planned", "supplier", None),
+        ("task.planned", "evidence", None),
+        ("task.planned", "alternatives", None),
+        ("task.started", "supplier", None),
+        ("task.reported", "supplier", "evidence"),
+        ("task.reported", "supplier", "manager"),
+        ("task.completed", "supplier", None),
+        ("task.started", "evidence", None),
+        ("task.reported", "evidence", "alternatives"),
+        ("task.reported", "evidence", "manager"),
+        ("task.completed", "evidence", None),
+        ("task.started", "alternatives", None),
+        ("task.reported", "alternatives", "manager"),
+        ("task.completed", "alternatives", None),
+        ("task.completed", "manager", None),
+    ]
     for event in events:
         assert event.keys() == EventDraft.__required_keys__
+        assert event["task_id"] == event["agent"]
         assert event["run_id"] == "run" and event["requirement_version"] == 4
         assert event["parent_task_id"] == (None if event["agent"] == "manager" else "manager")
         assert 0 < len(event["payload"]["summary"]) <= 1000
         assert event["payload"].keys() <= {"summary", "source_ids", "tool_name", "call_id",
                                            "recipient_task_id", "error_code"}
-    for agent in ("supplier", "evidence", "alternatives"):
-        assert [e["type"] for e in events if e["agent"] == agent and e["type"].startswith("task.")] == [
-            "task.planned", "task.started", "task.reported", "task.completed",
-        ]
-    tools = [e for e in events if e["type"].startswith("tool.")]
-    assert [e["type"] for e in tools] == ["tool.started", "tool.completed"]
-    assert tools[0]["payload"]["call_id"] == tools[1]["payload"]["call_id"]
-    assert tools[0]["payload"]["tool_name"] == "search_offers"
+    assert_tool_pairs(events, [("supplier", "search_offers")])
     for hidden in ("private", "foreign", "draft-revision"):
         assert hidden not in json.dumps(events)
+
+
+def assert_tool_pairs(events, expected):
+    tools = [e for e in events if e["type"].startswith("tool.")]
+    assert [(e["agent"], e["payload"]["tool_name"], e["type"]) for e in tools] == [
+        (agent, name, kind) for agent, name in expected for kind in ("tool.started", "tool.completed")
+    ]
+    ids = [e["payload"]["call_id"] for e in tools]
+    assert all(ids) and ids[::2] == ids[1::2] and len(set(ids)) == len(expected)
+
+
+def test_empty_results_reach_dependents_without_evidence_tool():
+    gateway = Gateway([offer(quantity="0", evidence_ids=["doc"])])
+    assert gateway.run()["candidate_offer_ids"] == []
+    handoffs = [e for e in gateway.events if e["payload"].get("recipient_task_id")
+                in {"evidence", "alternatives"}]
+    assert [e["agent"] for e in handoffs] == ["supplier", "evidence"]
+    assert all(not e["source_versions"] and not e["payload"].get("source_ids") for e in handoffs)
+    assert not gateway.reads
+    assert_tool_pairs(gateway.events, [("supplier", "search_offers")])
 
 
 @pytest.mark.parametrize("change", [
@@ -140,6 +172,7 @@ def test_evidence_uses_real_links_scope_and_revision_once():
                       {"doc": evidence()})
     result = gateway.run(required_evidence=["iso 9001"])
     assert gateway.reads == ["doc"]
+    assert_tool_pairs(gateway.events, [("supplier", "search_offers"), ("evidence", "read_evidence")])
     assert result["candidate_offer_ids"] == ["a", "b"]
     assert result["source_versions"] == {"doc": "v2", "a": "a-revision", "b": "b-revision"}
     assert "private.pdf" not in json.dumps(gateway.events)
@@ -173,7 +206,11 @@ def test_gateway_failure_does_not_leak_private_details():
     gateway.search_offers = AsyncMock(side_effect=RuntimeError("private record"))
     with pytest.raises(RuntimeError):
         gateway.run()
-    assert gateway.events[-1]["type"] == "task.failed"
+    assert [(e["type"], e["agent"]) for e in gateway.events] == [
+        ("task.started", "manager"),
+        ("task.planned", "supplier"), ("task.planned", "evidence"), ("task.planned", "alternatives"),
+        ("task.started", "supplier"), ("tool.started", "supplier"), ("task.failed", "supplier"),
+    ]
     assert "private" not in json.dumps(gateway.events)
 
 
@@ -197,6 +234,12 @@ def test_vertex_interprets_only_buyer_wording(vertex):
     query = "Can you help me buy cotton tote please?"
     gateway = Gateway([offer(), offer("over", price_minor=200)])
     assert gateway.run(product_query=query)["candidate_offer_ids"] == ["one"]
+    assert [(e["type"], e["agent"]) for e in gateway.events[:7]] == [
+        ("task.started", "manager"),
+        ("task.planned", "supplier"), ("task.planned", "evidence"), ("task.planned", "alternatives"),
+        ("tool.started", "manager"), ("tool.completed", "manager"), ("task.started", "supplier"),
+    ]
+    assert_tool_pairs(gateway.events, [("manager", "interpret_query"), ("supplier", "search_offers")])
     args = client.call_args.kwargs
     assert args["project"] == "test-project" and args["location"] == "test-region"
     assert args["vertexai"] and args["http_options"].timeout == 8000
