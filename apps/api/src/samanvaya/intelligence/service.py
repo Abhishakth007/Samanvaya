@@ -200,6 +200,9 @@ def _matches_product(offer: _CatalogueOffer, terms: set[str]) -> bool:
     return terms <= available
 
 
+_PARTIAL_STOCK = "partial stock"
+
+
 def _reject(offer: _CatalogueOffer, req: Requirement, terms: set[str], now: datetime) -> str | None:
     """Return the first blocking constraint. Prices are per stated unit."""
     if (offer.get("profile_id") != req["profile_id"]
@@ -221,8 +224,11 @@ def _reject(offer: _CatalogueOffer, req: Requirement, terms: set[str], now: date
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", offer["quantity"]):
         return "stock"
     needed = Decimal(req["quantity"])
-    if Decimal(offer["quantity"]) < needed:
+    available = Decimal(offer["quantity"])
+    if available <= 0:
         return "stock"
+    if available < needed:
+        return _PARTIAL_STOCK
     price = offer["price_minor"]
     if type(price) is not int or price < 0:
         return "price"
@@ -236,6 +242,21 @@ def _reject(offer: _CatalogueOffer, req: Requirement, terms: set[str], now: date
     if now + timedelta(days=lead) > _end(req["deadline"]):
         return "deadline"
     return None
+
+
+def _partial_message(count: int) -> str:
+    if count == 1:
+        return "One offer could only partially fulfil the requested quantity and is not eligible."
+    if count > 1:
+        return f"{count} offers could only partially fulfil the requested quantity and are not eligible."
+    return ""
+
+
+def _other_exclusions(blocked: Counter) -> str:
+    return ", ".join(
+        f"{reason} ({count})" for reason, count in sorted(blocked.items())
+        if reason != _PARTIAL_STOCK
+    )
 
 
 def _label(value: str) -> str:
@@ -443,8 +464,12 @@ class _Run:
     ) -> list[_CatalogueOffer]:
         ranked = sorted(offers, key=lambda o: (o["price_minor"], o["lead_days"], o["offer_id"]))
         summary = "One eligible offer." if len(ranked) == 1 else f"{len(ranked)} eligible offers."
-        if blocked:
-            summary += " Excluded by " + ", ".join(f"{k} ({n})" for k, n in sorted(blocked.items())) + "."
+        partial = _partial_message(blocked[_PARTIAL_STOCK])
+        if partial:
+            summary += " " + partial
+        exclusions = _other_exclusions(blocked)
+        if exclusions:
+            summary += " Excluded by " + exclusions + "."
         await self.report(summary, _offer_versions(ranked))
         return ranked
 
@@ -469,10 +494,13 @@ class _Run:
         ranked = await alternatives(eligible, blocked)
         versions.update(_offer_versions(ranked))
         unknown = ["freight", "tax", "delivery to destination"]
+        partial = _partial_message(blocked[_PARTIAL_STOCK])
         if ranked:
             summary = ("One eligible offer." if len(ranked) == 1 else
                        f"{len(ranked)} eligible offers, ordered by base price and lead time.")
             summary += " Confirm freight, taxes and delivery before committing."
+            if partial:
+                summary += " " + partial
             if any(not o.get("observed_at") for o in ranked):
                 unknown.append("stock observation time")
             if any(not o.get("expires_at") for o in ranked):
@@ -481,8 +509,11 @@ class _Run:
                 unknown.append("evidence authenticity")
         else:
             summary = "No eligible offers."
-            if blocked:
-                summary += " Check " + ", ".join(sorted(blocked)) + "."
+            if partial:
+                summary += " " + partial
+            exclusions = _other_exclusions(blocked)
+            if exclusions:
+                summary += " Other exclusions: " + exclusions + "."
             if blocked["unknown lead time"]:
                 unknown.append("lead time")
             if blocked["evidence"]:

@@ -159,6 +159,45 @@ def test_excludes_ineligible_offers_before_document_access(change):
     assert not gateway.reads
 
 
+def test_partial_stock_is_reported_but_never_becomes_a_candidate():
+    message = "One offer could only partially fulfil the requested quantity and is not eligible."
+    gateway = Gateway([offer("partial", quantity="2.499"), offer("full")])
+    result = gateway.run()
+    assert result["candidate_offer_ids"] == ["full"]
+    assert result["source_versions"] == {"full": "full-revision"}
+    assert message in result["public_summary"]
+    assert any(
+        event["agent"] == "alternatives"
+        and event["type"] == "task.reported"
+        and message in event["payload"]["summary"]
+        for event in gateway.events
+    )
+
+    partial_only = Gateway([offer("partial", quantity="2.499")]).run()
+    assert partial_only["candidate_offer_ids"] == []
+    assert partial_only["public_summary"].startswith("No eligible offers. " + message)
+
+
+def test_missing_or_old_observation_time_does_not_invent_a_freshness_limit():
+    old = (datetime.now(UTC) - timedelta(days=3650)).isoformat()
+    result = Gateway([offer("missing"), offer("old", observed_at=old)]).run()
+    assert result["candidate_offer_ids"] == ["missing", "old"]
+    assert "stock observation time" in result["unresolved_fields"]
+
+
+def test_units_require_an_exact_case_insensitive_match():
+    assert Gateway([offer(unit="KG")]).run(unit="kg")["candidate_offer_ids"] == ["one"]
+    assert not Gateway([offer(unit="kilogram")]).run(unit="kg")["candidate_offer_ids"]
+
+
+def test_total_budget_checks_base_items_and_leaves_landed_cost_unknown():
+    within = Gateway([offer()]).run(budget_minor=250)
+    assert within["candidate_offer_ids"] == ["one"]
+    assert {"freight", "tax", "delivery to destination"} <= set(within["unresolved_fields"])
+    assert "Confirm freight, taxes and delivery" in within["public_summary"]
+    assert not Gateway([offer()]).run(budget_minor=249)["candidate_offer_ids"]
+
+
 def test_exact_decimal_and_no_implied_conversion():
     gateway = Gateway([offer(quantity="3", price_minor=100)])
     assert not gateway.run(quantity="2.5000000000000000000000000001")["candidate_offer_ids"]
