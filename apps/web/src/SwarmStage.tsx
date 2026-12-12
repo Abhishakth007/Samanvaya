@@ -37,7 +37,7 @@ function Theatre({ events, cursor, paused }: {events: Signal[]; cursor: number; 
   const deploy = event?.type === 'task.planned';
   const prompt = deploy ? event.payload.summary : undefined;
   return <div className="sw-theatre" aria-hidden="true">
-    <svg key={cursor} ref={network} className="sw-wires" viewBox="0 0 600 326" fill="none">
+    <svg key={'network-'+cursor} ref={network} className="sw-wires" viewBox="0 0 600 326" fill="none">
       {[110,161,212,263,314].map(r => <ellipse key={r} cx="300" cy="205" rx={r} ry={r*.49}
         stroke="#9ce8e4" strokeOpacity=".095" strokeDasharray={r===212 ? '2 6' : ''}/>)}
       {paths.map(link => <path key={link.join()} d={cable(link)} stroke="#8dd9d7" strokeOpacity=".32"
@@ -51,7 +51,7 @@ function Theatre({ events, cursor, paused }: {events: Signal[]; cursor: number; 
         </circle>)}
       </g>}
     </svg>
-    {prompt && <div key={cursor} className="sw-brief">{prompt}</div>}
+    {prompt && <div key={'brief-'+cursor} className="sw-brief">{prompt}</div>}
     {event?.payload.tool_name && <div className="sw-device">
       <Mark name="tool"/><code>{event.payload.tool_name}</code>
       {event.type === 'tool.completed' && ' ✓'}
