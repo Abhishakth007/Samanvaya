@@ -36,7 +36,7 @@ class InfrastructureScripts(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("")
         self.env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-                    "PROJECT_ID": "samanvaya-517504", "REGION": "asia-south1", "FIRESTORE_LOCATION": "asia-south1",
+                    "PROJECT_ID": "example-project-123", "REGION": "asia-south1", "FIRESTORE_LOCATION": "asia-south1",
                     "FAKE_GCLOUD_STATE": str(self.state_file), "PYTHONDONTWRITEBYTECODE": "1"}
         for key in ("SERVICE", "REPOSITORY", "EVIDENCE_BUCKET", "BUILD_SOURCE_BUCKET", "GRANT_CALLER_BUILD_ACTAS", "TRIGGER_NAME"):
             self.env.pop(key, None)
@@ -98,9 +98,9 @@ class InfrastructureScripts(unittest.TestCase):
                 self.assertIn("--public-access-prevention", call)
 
     def test_existing_bucket_wrong_project_or_location_is_not_modified(self):
-        for number, location in (("999999999999", "ASIA-SOUTH1"), ("638456719574", "US-CENTRAL1")):
+        for number, location in (("999999999999", "ASIA-SOUTH1"), ("123456789012", "US-CENTRAL1")):
             with self.subTest(number=number, location=location):
-                self.seed(buckets={"samanvaya-517504-evidence": {"projectNumber": number, "location": location}})
+                self.seed(buckets={"example-project-123-evidence": {"projectNumber": number, "location": location}})
                 self.run_script("bootstrap.sh", success=False)
                 self.assertFalse(any(c[:3] == ["storage", "buckets", "update"] for c in self.state()["calls"]))
 
@@ -113,9 +113,9 @@ class InfrastructureScripts(unittest.TestCase):
                                         "--role=roles/run.developer", "--role=roles/logging.logWriter"})
         for c in grants:
             if any("sam-build@" in a for a in c if a.startswith("--member=")):
-                self.assertNotIn("gs://samanvaya-517504-evidence", c)
+                self.assertNotIn("gs://example-project-123-evidence", c)
             if "--role=roles/iam.serviceAccountUser" in c:
-                self.assertEqual(c[3], "sam-runtime@samanvaya-517504.iam.gserviceaccount.com")
+                self.assertEqual(c[3], "sam-runtime@example-project-123.iam.gserviceaccount.com")
                 self.assertEqual(c[:3], ["iam", "service-accounts", "add-iam-policy-binding"])
 
     def test_optional_actas_grants_only_current_user_on_build_account(self):
@@ -123,13 +123,13 @@ class InfrastructureScripts(unittest.TestCase):
         self.run_script("bootstrap.sh")
         grants = [c for c in self.state()["calls"] if "--member=user:owner@example.test" in c]
         self.assertEqual(len(grants), 1)
-        self.assertEqual(grants[0][3], "sam-build@samanvaya-517504.iam.gserviceaccount.com")
+        self.assertEqual(grants[0][3], "sam-build@example-project-123.iam.gserviceaccount.com")
 
     def test_deploy_explicit_identity_and_private_source_bucket(self):
         self.run_script("deploy.sh")
         call = next(c for c in self.state()["calls"] if c[:2] == ["builds", "submit"])
-        self.assertIn("--service-account=projects/samanvaya-517504/serviceAccounts/sam-build@samanvaya-517504.iam.gserviceaccount.com", call)
-        self.assertIn("--gcs-source-staging-dir=gs://samanvaya-517504-build-source/source", call)
+        self.assertIn("--service-account=projects/example-project-123/serviceAccounts/sam-build@example-project-123.iam.gserviceaccount.com", call)
+        self.assertIn("--gcs-source-staging-dir=gs://example-project-123-build-source/source", call)
         self.assertIn("--config=infra/cloudbuild.yaml", call)
         self.assertIn("--region=asia-south1", call)
         self.assertFalse(any("allow-unauthenticated" in a for a in call))
@@ -140,11 +140,11 @@ class InfrastructureScripts(unittest.TestCase):
         self.assertFalse(any(c[:2] == ["builds", "submit"] for c in self.state()["calls"]))
 
     def test_trigger_uses_main_and_explicit_identity_and_refuses_overwrite(self):
-        self.env["GITHUB_REPOSITORY_RESOURCE"] = "projects/samanvaya-517504/locations/asia-south1/connections/team/repositories/app"
+        self.env["GITHUB_REPOSITORY_RESOURCE"] = "projects/example-project-123/locations/asia-south1/connections/team/repositories/app"
         self.run_script("create-trigger.sh")
         call = next(c for c in self.state()["calls"] if c[:4] == ["builds", "triggers", "create", "github"])
         self.assertIn("--branch-pattern=^main$", call)
-        self.assertIn("--service-account=projects/samanvaya-517504/serviceAccounts/sam-build@samanvaya-517504.iam.gserviceaccount.com", call)
+        self.assertIn("--service-account=projects/example-project-123/serviceAccounts/sam-build@example-project-123.iam.gserviceaccount.com", call)
         self.run_script("create-trigger.sh", success=False)
         self.assertEqual(len([c for c in self.state()["calls"] if c[:4] == ["builds", "triggers", "create", "github"]]), 1)
 

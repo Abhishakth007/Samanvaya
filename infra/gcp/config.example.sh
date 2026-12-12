@@ -1,6 +1,6 @@
 # Source this file from Bash after choosing ALL three values. No credentials here.
-# Confirmed project number: 638456719574. Locations below are recommendations.
-export PROJECT_ID=samanvaya-517504
+# Replace the project placeholder and select appropriate resource locations.
+export PROJECT_ID=your-project-id
 export REGION=asia-south1
 export FIRESTORE_LOCATION=asia-south1
 # Optional resource names; defaults are shown.

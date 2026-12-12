@@ -1,0 +1,74 @@
+.sv-voice {
+  margin-top: 6px;
+  font: 400 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  color: #526460;
+}
+
+.sv-voice .sv-voice-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.sv-voice .sv-voice-row + .sv-voice-row { margin-top: 6px; }
+.sv-voice .sv-voice-row > span { flex: 1 1 165px; }
+.sv-voice .sv-voice-row:has(> span:empty:only-child) { display: none; }
+
+.sv-voice .sv-voice-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 11px;
+  width: auto;
+  font: inherit;
+  font-weight: 600;
+  color: #006958;
+  background: white;
+  border: 1px solid #c6d7d2;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sv-voice .sv-voice-row button:enabled:hover { border-color: currentColor; }
+.sv-voice .sv-voice-row button:disabled { cursor: default; opacity: .65; }
+.sv-voice .sv-voice-row .sv-voice-stop { color: #973829; border-color: #e3bcb6; }
+.sv-voice .sv-voice-stop::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.sv-voice .sv-voice-row .sv-voice-use { background: #006958; border-color: #006958; color: white; }
+.sv-voice .sv-voice-row .sv-voice-use:enabled:hover { background: #005445; }
+.sv-voice :is(button, textarea):focus-visible { outline: 2px solid #006958; outline-offset: 3px; }
+
+.sv-voice .sv-voice-review {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+  background: #f6f7f5;
+  border: 1px solid #dce3e0;
+  border-radius: 10px;
+  padding: 12px;
+}
+.sv-voice .sv-voice-review label { display: grid; gap: 6px; font-weight: 600; color: #182b29; }
+.sv-voice .sv-voice-review textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  resize: vertical;
+  background: white;
+  color: #182b29;
+  border: 1px solid #c6d7d2;
+  border-radius: 7px;
+  font: 400 16px/1.4 "Segoe UI", system-ui, sans-serif;
+}
+@media (pointer: coarse) {
+  .sv-voice .sv-voice-row button { min-height: 44px; }
+}

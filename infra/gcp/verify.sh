@@ -11,7 +11,7 @@ note "Checking private service: $url | latest ready revision: $revision"
 # Do not enable shell tracing: the header contains a short-lived identity token.
 token=$(gcloud auth print-identity-token)
 token=${token//$'\r'/}
-for route in /healthz /api/v1/ping /; do
+for route in /health /api/v1/ping /; do
   printf 'GET %s%s\n' "$url" "$route"
   curl --fail --silent --show-error --max-time 60 --output /dev/null \
     --header "Authorization: Bearer $token" "$url$route"

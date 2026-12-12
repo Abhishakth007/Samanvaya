@@ -4,7 +4,7 @@ Design contract, 12 December 2026. These files specify behavior; they do not cla
 
 Suppliers publish their information. The manager asks specialists to check it. Buyers see the evidence and approve an exact draft; nothing is sent or ordered. If stock changes, the old result and approval become outdated.
 
-Implemented here: the design contract, tokens, schema and simulated examples. Figma locations are in `SCREEN_COVERAGE.md`; prototype behavior is owned by the UI agent and is not verified by this handoff. Backend services and production integration remain planned.
+Included here: design specifications, tokens, prototype schema and simulated examples. Figma locations are in `SCREEN_COVERAGE.md`; prototype checks are documented in `REVIEW.md`. Backend services and production integration remain planned. These are exploratory references: the [runtime contracts](../contracts/README.md) and [Python ports](../apps/api/src/samanvaya/product/ports.py) take precedence over design-only API examples and event fixtures.
 
 ## Layout and visual language
 

@@ -4,14 +4,16 @@ from samanvaya.main import create_app
 
 def test_health_and_contract(tmp_path):
     client = TestClient(create_app(tmp_path))
-    assert client.get("/healthz").json() == {"status": "ok"}
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
     assert client.get("/api/v1/ping").json()["contract_version"] == "1"
 
 
 def test_authentication_is_not_faked(tmp_path):
     client = TestClient(create_app(tmp_path))
-    assert client.get("/api/v1/me").status_code == 501
-    assert client.get("/api/v1/workspaces/demo/catalogue").status_code == 404
+    assert client.get("/api/v1/me").status_code == 401
+    assert client.get("/api/v1/workspaces/demo/catalogue").status_code == 401
 
 
 def test_web_routes_do_not_swallow_api_routes_or_files(tmp_path):

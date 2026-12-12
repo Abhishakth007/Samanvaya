@@ -3,7 +3,15 @@ name = "samanvaya-api"
 version = "0.1.0"
 description = "Samanvaya product and intelligence backend"
 requires-python = ">=3.12,<3.15"
-dependencies = ["fastapi==0.168.0", "uvicorn[standard]==0.56.0"]
+dependencies = [
+    "fastapi==0.168.0",
+    "firebase-admin==6.8.0",
+    "google-genai==3.9.0",
+    "pillow==13.0.0",
+    "pypdf==7.3.1",
+    "python-multipart==0.0.34",
+    "uvicorn[standard]==0.56.0",
+]
 
 [dependency-groups]
 dev = ["pytest==9.2.0", "httpx==0.29.0"]

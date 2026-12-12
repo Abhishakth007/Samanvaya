@@ -1,6 +1,6 @@
 # Screen coverage and acceptance
 
-Design coverage only. The UI agent implements screens; Blender owns assets; parent owns Figma/review. All rows are specified, not claimed tested in the application.
+Design coverage only. All rows describe reference behavior, not implemented application features. Production integration follows the [runtime contracts](../contracts/README.md); design-only fixtures and broader screen coverage do not determine release scope.
 
 | Function | Screen/state | Observable acceptance |
 |---|---|---|

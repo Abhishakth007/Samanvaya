@@ -1,21 +1,32 @@
 # Samanvaya server foundation
 
-Two developers work locally, review changes on GitHub, and merge to protected `main`. GitHub Actions runs credential-free checks. A Google Cloud Build second-generation GitHub trigger repeats both app tests inside the Docker build, pushes one image, and deploys to Cloud Run using a dedicated build identity. There is no GitHub-to-GCP WIF setup or service-account key in this workflow.
+The deployment pipeline uses GitHub Actions for credential-free checks and a Google Cloud Build second-generation GitHub trigger for deployment. Cloud Build repeats both app tests inside the Docker build, pushes one image, and deploys to Cloud Run using a dedicated build identity. This workflow does not require Google credentials in GitHub Actions.
 
-Developer A owns product frontend/backend. Developer B owns intelligence and infrastructure. Keep their work on separate branches; require review and the `web` and `api` CI jobs before merging. Coordinate changes to shared API contracts. Protect infrastructure changes with review because the Cloud Build identity can deploy application code.
+Require review and the `web` and `api` CI jobs before merging deployment changes. Repository branch protection is configured separately from workflow files. Coordinate changes to shared API contracts. Review infrastructure changes because the Cloud Build identity can deploy application code.
 
-The image serves Vite's built files from `/app/web` through FastAPI (`WEB_DIST_DIR=/app/web`), plus `/healthz` and `/api/v1/ping`. This is a private team foundation: real authentication, tenant authorization and business operations are not implemented. Supplier information remains the authoritative working source, across any business domain. Future records must carry tenant ownership, supplier provenance, freshness and uncertainty; consequential buyer actions require explicit approval.
+The image serves Vite's built files from `/app/web` through FastAPI (`WEB_DIST_DIR=/app/web`), plus `/health` and `/api/v1/ping`. Configure the runtime before admitting users. The application verifies email and workspace access, checks supplier records and requires explicit approval for drafts.
+
+## Runtime configuration
+
+Use the variable names in apps/api/.env.example. Configure the Identity Platform email/password provider, authorized domains and a Firebase browser API key for that project. The public browser configuration is delivered through GET /api/v1/config. Keep all private credentials out of environment examples. Deploy the supplied Firestore rules and keep the evidence bucket private.
+
+Configure TEXT_MODEL and MODEL_LOCATION for extraction and product wording. Set LIVE_MODEL, LIVE_LOCATION and ALLOWED_ORIGINS for voice. List the exact browser origins, separated by commas. Model processing location is independent of Firestore location. Cloud Build updates the base variables and preserves these separately configured service settings. SAMANVAYA_LOCAL must remain off outside isolated development.
+
+The daily usage controls are shared by the project and reset at UTC midnight. The defaults permit 100 sourcing runs, 30 extractions, 15 voice sessions and 1,000 counted writes. A session runs for at most two minutes. An operation can issue multiple database requests. These thresholds do not cap total billing. The application currently reads at most 200 records per collection listing. Add pagination before deploying to larger catalogues.
 
 ## Configuration and prerequisites
 
-Confirmed project: **`samanvaya-517504`**, number **`638456719574`**. The user confirmed $100 credit; these scripts do not inspect credit balance or guarantee free operation. See [setup status](../docs/guides/SETUP_STATUS.md) for verified provisioning and deployment results.
+Configuration examples contain placeholders. Supply the target project ID, selected locations and resource names before running the scripts. Account-specific setup records, billing information and release identifiers belong in private operational records. These scripts do not inspect promotional credit balances or guarantee free operation.
 
 Use Bash 4+ in Cloud Shell, WSL/Linux, or Git Bash with `gcloud`, Python 3 (`python3`), and `curl` on PATH. Windows PowerShell users can launch Git Bash and run the commands below. Install/sign into Google Cloud CLI as your own user with `gcloud auth login`; do not create/download account keys. Local application development needs Node **24.19.0**, Python **3.12** (matching the app's `.python-version`; locally tested with 3.12.13), and uv **0.11.21**. Docker Desktop's Linux engine is needed only for local container checks, not for Cloud Build submission.
 
-From the repository root, review the example before sourcing it:
+From the repository root, copy the example to an ignored local file, replace its placeholders and review the chosen locations before sourcing it:
 
 ```bash
-source infra/gcp/config.example.sh
+mkdir -p .local-only
+cp infra/gcp/config.example.sh .local-only/cloud-config.sh
+# Edit .local-only/cloud-config.sh with the target project and locations.
+source .local-only/cloud-config.sh
 ```
 
 All entry points require explicit environment values for `PROJECT_ID`, `REGION`, and `FIRESTORE_LOCATION`; they do not use your active gcloud project or silently select a database location. The example explicitly chooses **`asia-south1` (Mumbai)** for all resources, a recommended starting point for an India-based team. Confirm data residency and latency requirements before creating Firestore. `FIRESTORE_LOCATION` is independent of the compute region and must match an existing default database. Changing the variable does not migrate data; the bootstrap fails on a mismatch or a non-Native database.
@@ -47,19 +58,19 @@ To test the exact combined image, from the root:
 docker build --platform linux/amd64 -t samanvaya:local .
 docker run --rm -p 127.0.0.1:8080:8080 samanvaya:local
 # In another terminal:
-curl --fail http://127.0.0.1:8080/healthz
+curl --fail http://127.0.0.1:8080/health
 curl --fail http://127.0.0.1:8080/api/v1/ping
 curl --fail http://127.0.0.1:8080/
 ```
 
-The final image depends on the web test/build and API test stages, so BuildKit cannot skip the tests. It runs as UID/GID 10001 and contains the production Python environment plus static web output, without uv, Node or test dependencies. Durable data belongs in Firestore/evidence storage, never the container filesystem. The starter currently does not read/write those cloud resources.
+The final image depends on the web test/build and API test stages, so BuildKit cannot skip the tests. It runs as UID/GID 10001 and contains the production Python environment plus static web output, without uv, Node or test dependencies. Durable data belongs in Firestore/evidence storage, never the container filesystem. The API accesses both using its attached runtime identity.
 
 ## One-time owner bootstrap
 
 The project owner performs setup with billing visibility and permissions to enable APIs, create resources and manage their IAM policies. This script checks `billingEnabled` **before its first cloud mutation**. It never links a billing account or changes projects. API activation or IAM propagation can take a few minutes; fix any reported failure and rerun.
 
 ```bash
-source infra/gcp/config.example.sh
+source .local-only/cloud-config.sh
 bash infra/gcp/bootstrap.sh
 ```
 
@@ -74,14 +85,14 @@ Both buckets enforce uniform bucket-level access and public access prevention. N
 
 The normal Google-managed service agents retain their platform roles; do not confuse those with the two user-managed accounts. No Editor/Owner, storage-wide role, Secret Manager accessor, or service-account key is granted to either account. Later secret access should be granted per secret only when implemented functionality needs it.
 
-An owner generally already has permission to submit builds as `sam-build`. If a separate explicit binding is needed for that same owner/user, rerun with `GRANT_CALLER_BUILD_ACTAS=1`; this grants only the current signed-in human `roles/iam.serviceAccountUser` on **sam-build**, never on all accounts. It does not grant roles to the other developer. A non-owner who needs manual submission additionally needs build creation (for example `roles/cloudbuild.builds.editor` on the project), source upload (`roles/storage.objectCreator` on the source bucket), applicable service usage/billing-read permissions, and log viewing. Have the owner scope these individually instead of assigning Editor/Owner. Developers who only push reviewed GitHub changes need no GCP deployment credentials.
+An owner generally already has permission to submit builds as `sam-build`. If a separate explicit binding is needed for that same owner/user, rerun with `GRANT_CALLER_BUILD_ACTAS=1`; this grants only the current signed-in human `roles/iam.serviceAccountUser` on **sam-build**, never on all accounts. It does not grant roles to additional operators. A non-owner who needs manual submission additionally needs build creation (for example `roles/cloudbuild.builds.editor` on the project), source upload (`roles/storage.objectCreator` on the source bucket), applicable service usage/billing-read permissions, and log viewing. Have the owner scope these individually instead of assigning Editor/Owner. Developers who only push reviewed GitHub changes need no GCP deployment credentials.
 
 ## First manual deployment
 
 Review the root `.gcloudignore` and `.dockerignore` before submission. The former controls uploaded sources; the latter controls Docker context. Never put credentials in the repository or build arguments. This command submits the current local tree, including uncommitted files not ignored; use a reviewed, clean commit for a recorded release.
 
 ```bash
-source infra/gcp/config.example.sh
+source .local-only/cloud-config.sh
 bash infra/gcp/deploy.sh
 ```
 
@@ -93,16 +104,18 @@ These limits and billing alerts are **not hard spending caps**. Revisions can ov
 
 ## Team access, verification and rollback
 
-After first deployment, the owner grants each named teammate `roles/run.invoker` on this service only. Replace the example email; repeat for the second person:
+After first deployment, the owner grants each authorized operator `roles/run.invoker` on this service only. Replace the example email; repeat for additional operators:
 
 ```bash
 gcloud run services add-iam-policy-binding "$SERVICE" \
   --project="$PROJECT_ID" --region="$REGION" \
-  --member='user:TEAMMATE_EMAIL' --role=roles/run.invoker
+  --member='user:OPERATOR_EMAIL' --role=roles/run.invoker
 bash infra/gcp/verify.sh
 ```
 
-`verify.sh` obtains a short-lived identity token from the signed-in user and makes authenticated `curl` calls to `/healthz`, `/api/v1/ping`, and `/`. It prints the latest ready revision and actual traffic allocation. A 403 usually means the user lacks invocation permission; do not solve it by making the service public. Do not use shell tracing when handling tokens. For an interactive browser session, an authorized teammate can run `gcloud run services proxy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --port=8080` and visit `http://localhost:8080` (the CLI may prompt to install its proxy component).
+`verify.sh` obtains a short-lived identity token from the signed-in user and makes authenticated `curl` calls to `/health`, `/api/v1/ping`, and `/`. It prints the latest ready revision and actual traffic allocation. A 403 usually means the user lacks invocation permission; do not solve it by making the service public. Do not use shell tracing when handling tokens. For an interactive browser session, an authorized operator can run `gcloud run services proxy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --port=8080` and visit `http://localhost:8080` (the CLI may prompt to install its proxy component).
+
+Cloud Run can intercept reserved paths such as `/healthz` before the request reaches the container. An HTML Google 404 on that path does not prove the whole service is unreachable. Check the existing `/api/v1/ping` route to distinguish this from general routing or authentication failure. The starter now uses `/health`. [Google's reserved-path guidance](https://docs.cloud.google.com/run/docs/known-issues#reserved-url-paths).
 
 Before every subsequent deployment, record the currently serving revision, not merely the latest created revision:
 
@@ -121,7 +134,7 @@ gcloud run services update-traffic "$SERVICE" --project="$PROJECT_ID" --region="
 bash infra/gcp/verify.sh
 ```
 
-An operator performing rollback needs traffic-update permission. Traffic rollback does not undo Firestore writes or schema changes. It also pins traffic to that revision; after repairing and deploying a new build, explicitly promote it with `gcloud run services update-traffic "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --to-latest`, then verify again. Coordinate deployments between the two developers to avoid overlapping releases.
+An operator performing rollback needs traffic-update permission. Traffic rollback does not undo Firestore writes or schema changes. It also pins traffic to that revision; after repairing and deploying a new build, explicitly promote it with `gcloud run services update-traffic "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --to-latest`, then verify again. Coordinate deployments between operators to avoid overlapping releases.
 
 Only after real Firebase token validation, tenant authorization and business-route access controls exist should the team consider public invocation. Making Cloud Run public is a separate, deliberate owner action in the Cloud Run console; this pipeline never changes that IAM policy. Enabling Identity Toolkit alone does not implement authentication.
 
@@ -132,8 +145,8 @@ Only after real Firebase token validation, tenant authorization and business-rou
 3. Copy the linked repository's full resource name and run the helper:
 
 ```bash
-source infra/gcp/config.example.sh
-export GITHUB_REPOSITORY_RESOURCE='projects/samanvaya-517504/locations/asia-south1/connections/CONNECTION/repositories/REPOSITORY'
+source .local-only/cloud-config.sh
+export GITHUB_REPOSITORY_RESOURCE='projects/PROJECT_ID/locations/REGION/connections/CONNECTION/repositories/REPOSITORY'
 bash infra/gcp/create-trigger.sh
 ```
 

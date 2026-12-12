@@ -1,1 +1,1 @@
-"""Developer B: Gemini Live, ADK orchestration and document extraction."""
+"""Agent orchestration, document extraction and realtime model adapters."""

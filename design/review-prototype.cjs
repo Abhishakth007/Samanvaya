@@ -1,11 +1,12 @@
 // Local design review. Uses an already-installed Playwright, without downloading dependencies.
-const { chromium } = require('C:/Users/rayde/lemo-opuscar/node_modules/playwright-core');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const fs = require('node:fs');
 const path = require('node:path');
 const out = path.join(__dirname, 'review');
 fs.mkdirSync(out, { recursive: true });
 (async () => {
-  const browser = await chromium.launch({ executablePath: 'C:/Users/rayde/AppData/Local/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-win64/chrome-headless-shell.exe', headless: true });
+  if (!process.env.CHROMIUM_EXECUTABLE) throw new Error('Set CHROMIUM_EXECUTABLE to an installed Chromium executable.');
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE, headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

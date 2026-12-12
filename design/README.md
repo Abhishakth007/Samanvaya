@@ -1,6 +1,6 @@
 # Samanvaya — see the team at work
 
-> Historical design study: the user rejected this visual direction. These files remain references, not an approved UI. Build segregation and cloud setup take priority; follow the [current guides](../docs/guides/00-start-here.md).
+> Design references: these layouts, prototypes and character studies explore product behavior. They are not the final visual direction or an implemented application. Use the [product architecture](../docs/architecture.md) and [runtime contracts](../contracts/README.md) for implementation.
 
 Start with the [interactive prototype](prototype/index.html), or open the [editable Figma screens](https://www.figma.com/design/rzJoasx0imx3yRVHywno7X?node-id=4-203).
 
@@ -14,16 +14,17 @@ On the supplier side, a business chooses its profile, maps its catalogue columns
 
 | File | What it gives you |
 | --- | --- |
+| [Architecture story](architecture/index.html) | Plain-language application flow with backend and Google/GCP labels at every stage |
 | [Interactive UI](prototype/index.html) | Click through simulated buyer and supplier journeys in your browser |
 | [Figma file and screen list](FIGMA.md) | Editable desktop/mobile layouts, components, tokens and navigation |
 | [Blender scene](assets/samanvaya-bots.blend) | Five locally built robot characters and a motion study |
 | [Animated robot preview](assets/team-motion.webp) | A short locally rendered loop of the team’s different gestures |
 | [Motion player](assets/animation-preview.html) | Play, pause, scrub, and see the reduced-motion fallback |
-| [Character references](REFERENCE_ANALYSIS.md) | The visual direction based on your robot examples |
+| [Character references](REFERENCE_ANALYSIS.md) | Shape, material and lighting references for the robot family |
 | [Screen coverage](SCREEN_COVERAGE.md) | Where each function belongs, including failures and recovery |
 | [UI state gallery](state-gallery.html) | Visible designs for sign-in, access, voice, upload, expiry and recovery states |
 | [UI implementation contract](UI_SPEC.md) | Details for the team building the real application |
-| [UI event schema](events.schema.json) | The public events that will drive the bots and activity log |
+| [Prototype event schema](events.schema.json) | Design-only fixtures; production events follow `contracts/event.schema.json` |
 | [Review results](REVIEW.md) | What was checked, fixed and remains to be implemented |
 
 The screens and animations are design assets. The prototype uses simulated data; it does not connect to Gemini, GCP, authentication or real supplier systems. Production agents will drive these same visible states through approved public events. The activity feed shows task instructions, tool activity and results—not private model reasoning.
@@ -32,7 +33,7 @@ Prototype limits: state resets on reload; CSV publishing handles its first row; 
 
 The local GPU produces the character assets once. The application serves lightweight images or animation assets; it does not need a cloud GPU for every buyer session.
 
-Use the interactive prototype as the primary build reference. Figma supplies editable layout studies; the prototype gives the agent stage more room and places comparison cards beneath it.
+Use the interactive prototype to explore workflows. Figma supplies editable layout studies; the prototype gives the agent stage more room and places comparison cards beneath it. Broader design features may be deferred; reference screens do not establish release scope.
 
 For a local preview server, run `node design/review-server.cjs` from the repository root, then open `http://127.0.0.1:8765`. The prototype also opens directly from its HTML file.
 

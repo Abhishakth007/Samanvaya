@@ -17,6 +17,8 @@ See `VENDOR_INTEGRATIONS.md` for the intended role and guardrails for each refer
 
 ## Working rules
 
+- Keep personal work assignments, internal planning, account-specific operational notes and credentials out of tracked product files. Local-only material belongs in an ignored directory and must also be excluded from build uploads.
+
 - Treat `vendor/` as read-only reference material. Do not modify or commit changes inside those repositories.
 - Inspect the local README and official docs in the relevant vendor repository before using an API.
 - Pin chosen dependency versions or commit SHAs once implementation begins; do not rely on an unpinned moving branch.

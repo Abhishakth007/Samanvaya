@@ -20,7 +20,7 @@ def finish(value="", status=0):
 
 project = os.environ["PROJECT_ID"]
 region = os.environ["REGION"]
-number = "638456719574"
+number = "123456789012"
 if state.get("fail_prefix") and args[:len(state["fail_prefix"])] == state["fail_prefix"]:
     finish("Permission denied (simulated)", 1)
 if args[:3] == ["billing", "projects", "describe"]:

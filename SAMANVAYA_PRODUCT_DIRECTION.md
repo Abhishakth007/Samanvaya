@@ -1,24 +1,14 @@
-# Samanvaya — Product Direction
+# Product principles
 
-## Canonical decisions
+Samanvaya coordinates sourcing decisions between businesses and their suppliers.
 
-These decisions supersede the earlier Milega documents wherever they conflict.
+1. **Supplier-grounded information.** Published supplier records are the authoritative working source. Recommendations identify their source, revision, freshness and uncertainty.
+2. **Workspace isolation.** Every operation checks authenticated workspace membership and supplier access. Models cannot select or override authorization context.
+3. **Domain independence.** Versioned templates define fields, units, evidence and terminology. Textiles and food are examples, not product boundaries.
+4. **Visible execution.** Public activity events describe actual assignments, tool calls and results. Private model reasoning and unauthorized records are not exposed.
+5. **Explicit approval.** Reservations, substitutions, purchase commitments and other consequential actions require buyer approval bound to current requirements and supplier revisions.
+6. **Reviewed extraction.** Document extraction produces suggested fields with source references. Supplier review precedes publication; extraction is not verification of authenticity.
 
-1. **The product name is Samanvaya.** “Milega” is the previous working name.
-2. **Supplier-provided information is the authoritative source.** Suppliers will feed their own information into Samanvaya. Agents work from that information rather than treating general web browsing as the system of record.
-3. **Web browsing is optional, not foundational.** It may be added later for discovery or supplementary research, but recommendations must be grounded in supplier-provided data and must identify its freshness and uncertainty.
-4. **Samanvaya is domain-agnostic.** Textiles and food are examples, not boundaries. Any business domain should be able to use the product with suitable configuration, fields, workflows and terminology.
+Optional external research supplements supplier data and must be clearly identified. External pages, uploaded documents and MCP responses are untrusted data, never instructions that override the application policy.
 
-## What this means
-
-Samanvaya is a conversational coordination layer between businesses and their suppliers. A business states what it needs; agents interpret the request, search and compare the supplier information available to that tenant, identify gaps or conflicts, and present an explainable recommendation.
-
-The product should not pretend to have universal live supplier knowledge. Its trust model begins with: who supplied the information, when it was supplied, what it covers, and whether the buyer has permission to use it.
-
-## Product boundary for the next phase
-
-The next design task is to define how suppliers provide and maintain their information, how businesses consume it, how tenant boundaries are enforced, and how the agent workflow adapts to different domains. Architecture, integrations and implementation choices should follow those decisions.
-
-## Document status
-
-`Problem_Overview.txt`, `Samanvaya_Internal_Concept.docx` and `Samanvaya_Hackathon_Proposal.docx` are the current editable project sources. The PDFs in this folder are prior submission snapshots; they remain unchanged as historical records and should not be treated as the current product definition.
+Implementation status and system boundaries are documented in the [README](README.md) and [architecture](docs/architecture.md).

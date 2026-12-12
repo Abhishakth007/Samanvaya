@@ -1,0 +1,383 @@
+"""HTTP contract checks against the local workspace and transaction store."""
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+
+from samanvaya.main import create_app
+from samanvaya.product import sourcing
+from samanvaya.product.ports import RequestContext
+from samanvaya.product.store import store
+
+BASE = "/api/v1/workspaces/local"
+OFFER = "a" * 32
+FILE = "b" * 32
+AUTH = {"Authorization": "Bearer local"}
+
+
+def brief(**changes):
+    return {
+        "profile_id": "general", "profile_version": 1, "product_query": "Steel cable",
+        "quantity": "12.5", "unit": "m", "budget_minor": 1250, "currency": "INR",
+        "deadline": (datetime.now(UTC).date() + timedelta(days=10)).isoformat(),
+        "destination": "Pune", "required_evidence": [], **changes,
+    }
+
+
+def seed(**changes):
+    now = datetime.now(UTC).isoformat()
+    offer = {
+        "offer_id": OFFER, "supplier_id": "demo", "supplier_name": "Cable Works",
+        "product_name": "Steel cable", "profile_id": "general", "profile_version": 1,
+        "source_revision": "rev1", "observed_at": now, "published_at": now, "expires_at": None,
+        "quantity": "12.5", "unit": "m", "currency": "INR", "price_minor": 100,
+        "attributes": {}, "lead_days": 2, "evidence_ids": [], "evidence_revisions": {},
+        **changes,
+    }
+    store.put("local", "offers", offer["offer_id"], offer)
+    return offer
+
+
+def evidence(**changes):
+    file = {
+        "file_id": FILE, "supplier_id": "demo", "name": "Quality.pdf", "status": "published",
+        "scope": "product", "reference": "Steel cable", "source_revision": "file1",
+        "fields": {"document_type": "Quality", "product_name": "Steel cable"}, **changes,
+    }
+    store.put("local", "files", FILE, file)
+    return file
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAMANVAYA_LOCAL", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.delenv("TEXT_MODEL", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    store.reset()
+    app = create_app(tmp_path)
+    with TestClient(app, headers=AUTH) as http:
+        yield http
+    store.reset()
+
+
+def post(client, path, **body):
+    response = client.post(BASE + path, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def plan(client, **changes):
+    req = post(client, "/requests", **brief(**changes))
+    params = {"request_id": req["request_id"], "requirement_version": 1,
+              "idempotency_key": req["request_id"]}
+    run = post(client, "/runs", **params)
+    assert run["status"] == "planned"
+    assert post(client, "/runs", **params) == run
+    return req, run["run_id"]
+
+
+def search(client, **changes):
+    req, rid = plan(client, **changes)
+    result = post(client, f"/runs/{rid}/execute")
+    assert result["request_id"] == req["request_id"]
+    assert result["run_id"] == rid
+    return result
+
+
+def review(client, **changes):
+    result = search(client, **changes)
+    item = post(client, "/approvals", run_id=result["run_id"], offer_id=OFFER)
+    assert item["offer"] == result["offers"][0]
+    path = f"/approvals/{item['approval_id']}/confirm"
+    data = {"approved": True, "payload_hash": item["payload_hash"], "idempotency_key": "approve"}
+    return path, data, item
+
+
+def replay(client, rid, after=0):
+    response = client.get(f"{BASE}/runs/{rid}/events?after={after}")
+    assert response.headers["content-type"].startswith("text/event-stream")
+    return [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+
+
+def test_execute_once_and_resume_public_events(client, monkeypatch):
+    seed()
+    calls = []
+    monkeypatch.setattr(sourcing, "budget", lambda ctx, kind: calls.append(kind))
+    result = search(client)
+    rid = result["run_id"]
+    assert result["candidate_offer_ids"] == [OFFER]
+    assert result["offers"][0]["source_revision"] == "rev1"
+    assert post(client, f"/runs/{rid}/execute") == result
+    assert calls.count("text") == 1 and "write" in calls
+    events = replay(client, rid)
+    assert events[0]["type"] == "run.created"
+    assert events[-1]["type"] == "run.completed"
+    assert "tool.completed" in {e["type"] for e in events}
+    assert len({e["event_id"] for e in events}) == len(events)
+    for seq, event in enumerate(events, 1):
+        assert event["seq"] == seq and event["workspace_id"] == "local"
+        assert event["run_id"] == rid and event["requirement_version"] == event["v"] == 1
+        assert set(event["payload"]) <= {
+            "summary", "tool_name", "call_id", "recipient_task_id", "source_ids", "error_code",
+        }
+        assert event == store.get("local", f"runs/{rid}/events", str(seq))
+    assert replay(client, rid, 2) == events[2:]
+    assert replay(client, rid, len(events)) == []
+
+
+def test_confirmation_is_explicit_concurrent_and_idempotent(client):
+    seed()
+    path, data, item = review(client)
+    assert client.get(BASE + "/drafts").json() == []
+    for invalid in [False, "true", 1]:
+        assert client.post(BASE + path, json={**data, "approved": invalid}).status_code == 422
+    assert client.post(BASE + path, json={**data, "payload_hash": "0" * 64}).status_code == 409
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        drafts = list(pool.map(lambda _: post(client, path, **data), range(3)))
+    assert drafts[0] == drafts[1] == drafts[2]
+    assert drafts[0]["offer"] == item["offer"] and not drafts[0]["stale"]
+    assert client.post(BASE + path, json={**data, "idempotency_key": "other"}).status_code == 409
+    assert client.get(BASE + "/drafts").json() == [drafts[0]]
+    seed(quantity="3", source_revision="rev2")
+    assert client.get(BASE + "/drafts").json() == [{**drafts[0], "stale": True}]
+    assert post(client, path, **data)["draft_id"] == drafts[0]["draft_id"]
+
+
+def test_superseded_request_fences_runs_and_pending_approvals(client):
+    seed()
+    path, data, item = review(client)
+    req = item["requirement"]
+    rid = req["request_id"]
+    new_run = post(client, "/runs", request_id=rid, requirement_version=1, idempotency_key="later")
+    edit = brief(expected_version=1, quantity="10")
+    url = BASE + "/requests/" + rid
+    assert client.patch(url, json=edit).json()["requirement_version"] == 2
+    assert client.patch(url, json=edit).status_code == 409
+    assert client.post(BASE + "/runs", json={
+        "request_id": rid, "requirement_version": 2, "idempotency_key": "later",
+    }).status_code == 409
+    assert client.post(BASE + f"/runs/{new_run['run_id']}/execute", json={}).status_code == 409
+    assert replay(client, new_run["run_id"])[-1]["type"] == "run.failed"
+    assert client.post(BASE + path, json=data).status_code == 409
+    assert store.list("local", "drafts") == []
+
+
+@pytest.mark.parametrize("change", ["offer", "evidence", "unpublished", "supplier", "expiry"])
+def test_confirm_checks_all_current_sources(client, change):
+    evidence()
+    seed(evidence_ids=[FILE], evidence_revisions={FILE: "file1"})
+    path, data, _ = review(client)
+    if change == "offer":
+        seed(source_revision="rev2")
+    elif change == "evidence":
+        evidence(source_revision="file2")
+    elif change == "unpublished":
+        evidence(status="uploaded")
+    elif change == "supplier":
+        evidence(supplier_id="other")
+    else:
+        evidence(fields={"expiry_date": "2000-01-01"})
+    assert client.post(BASE + path, json=data).status_code == 409
+    assert store.list("local", "drafts") == []
+    rid = store.list("local", "runs")[0]["run_id"]
+    assert replay(client, rid)[-1]["type"] == "approval.invalidated"
+
+
+def test_approval_expires_in_five_minutes(client, monkeypatch):
+    seed()
+    now = datetime.now(UTC)
+    path, data, item = review(client)
+    expires = datetime.fromisoformat(item["expires_at"])
+    assert now + timedelta(minutes=5) <= expires <= datetime.now(UTC) + timedelta(minutes=5)
+    monkeypatch.setattr(sourcing, "_now", lambda: expires)
+    assert client.post(BASE + path, json=data).status_code == 410
+    assert store.list("local", "drafts") == []
+
+
+def test_request_validation(client):
+    for invalid in (
+        {"profile_version": 2}, {"quantity": 2}, {"quantity": "0"}, {"quantity": "1e3"},
+        {"quantity": "-1"}, {"budget_minor": True}, {"budget_minor": -1}, {"unit": " "},
+        {"currency": "rupees"}, {"deadline": "yesterday"}, {"deadline": "2000-01-01"},
+        {"workspace_id": "other"}, {"required_evidence": [""]},
+    ):
+        assert client.post(BASE + "/requests", json=brief(**invalid)).status_code == 422
+    assert store.list("local", "requests") == []
+
+
+def test_only_own_buyer_records_are_accessible(client):
+    seed()
+    path, data, item = review(client)
+    post(client, path, **data)
+    run = store.list("local", "runs")[0]
+    rid = run["run_id"]
+    assert client.get(BASE + "/drafts", headers={"Authorization": ""}).status_code == 401
+    assert client.get("/api/v1/workspaces/other/drafts").status_code == 403
+    for role in ("supplier", "admin"):
+        ctx = RequestContext("local", "local", frozenset({role}), frozenset({"demo"}))
+        client.app.dependency_overrides[sourcing.context] = lambda: ctx
+        assert client.get(BASE + "/drafts").status_code == 403
+        assert client.get(f"{BASE}/runs/{rid}/events").status_code == 403
+        assert client.post(BASE + path, json=data).status_code == 403
+        assert client.post(BASE + "/requests", json=brief()).status_code == 403
+    other = RequestContext("different", "local", frozenset({"buyer"}), frozenset())
+    client.app.dependency_overrides[sourcing.context] = lambda: other
+    assert client.get(BASE + "/drafts").json() == []
+    assert client.get(f"{BASE}/runs/{rid}/events").status_code == 404
+    assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 404
+    assert client.post(BASE + path, json=data).status_code == 404
+    url = BASE + "/requests/" + item["requirement"]["request_id"]
+    assert client.patch(url, json=brief(expected_version=1)).status_code == 404
+
+
+def test_catalogue_evidence_and_workspaces(client):
+    evidence()
+    seed(evidence_ids=[FILE], evidence_revisions={FILE: "file1"})
+    seed(offer_id="draft", published_at=None)
+    seed(offer_id="foreign", workspace_id="elsewhere")
+    seed(offer_id="wrong-profile", profile_id="food")
+    seed(offer_id="over-budget", price_minor=101)
+    seed(offer_id="insufficient", quantity="12.499999999")
+    seed(offer_id="expired", expires_at="2000-01-01")
+    seed(offer_id="unlinked")
+    result = search(client, required_evidence=["Quality"])
+    assert result["candidate_offer_ids"] == [OFFER]
+    assert result["source_versions"] == {FILE: "file1", OFFER: "rev1"}
+    assert search(client, required_evidence=["Qual"])["offers"] == []
+    assert client.post(BASE + "/approvals", json={
+        "run_id": result["run_id"], "offer_id": "over-budget",
+    }).status_code == 404
+    evidence(source_revision="file2")
+    assert client.post(BASE + "/approvals", json={
+        "run_id": result["run_id"], "offer_id": OFFER,
+    }).status_code == 409
+    assert search(client, required_evidence=["Quality"])["offers"] == []
+
+
+def test_duplicate_execute_joins_active_run_and_live_events(client, monkeypatch):
+    seed()
+    req, rid = plan(client)
+    service = sourcing.AgentServiceImpl.run_sourcing
+    calls = []
+
+    async def delayed(self, ctx, requirement, gateway, *, run_id):
+        calls.append(run_id)
+        await asyncio.sleep(0.1)
+        return await service(self, ctx, requirement, gateway, run_id=run_id)
+
+    monkeypatch.setattr(sourcing.AgentServiceImpl, "run_sourcing", delayed)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        listener = pool.submit(replay, client, rid)
+        requests = [pool.submit(post, client, f"/runs/{rid}/execute") for _ in range(2)]
+        a, b = [future.result(timeout=5) for future in requests]
+        assert a == b and a["request_id"] == req["request_id"]
+        assert listener.result(timeout=5) == replay(client, rid)
+    assert calls == [rid]
+
+
+def test_changed_during_execution_never_completes(client, monkeypatch):
+    seed()
+    _, rid = plan(client)
+    service = sourcing.AgentServiceImpl.run_sourcing
+
+    async def changed(self, ctx, requirement, gateway, *, run_id):
+        proposal = await service(self, ctx, requirement, gateway, run_id=run_id)
+        seed(source_revision="rev2")
+        return proposal
+
+    monkeypatch.setattr(sourcing.AgentServiceImpl, "run_sourcing", changed)
+    assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 409
+    assert replay(client, rid)[-1]["type"] == "run.failed"
+    assert "result" not in store.get("local", "runs", rid)
+
+
+def test_agent_cannot_override_context_or_price_constraints(client, monkeypatch):
+    seed(price_minor=101)
+    _, rid = plan(client)
+
+    async def propose(self, ctx, requirement, gateway, *, run_id):
+        foreign = RequestContext(ctx.uid, "foreign", ctx.roles, ctx.supplier_ids)
+        with pytest.raises(HTTPException) as denied:
+            await gateway.search_offers(foreign, requirement)
+        assert denied.value.status_code == 403
+        rows = await gateway.search_offers(ctx, requirement)
+        rows[0]["price_minor"] = 1
+        return {
+            "request_id": requirement["request_id"], "requirement_version": 1,
+            "candidate_offer_ids": [OFFER], "source_versions": {OFFER: "rev1"},
+            "public_summary": "Within budget", "unresolved_fields": [],
+        }
+
+    monkeypatch.setattr(sourcing.AgentServiceImpl, "run_sourcing", propose)
+    assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 409
+    assert store.get("local", "runs", rid)["status"] == "failed"
+    assert client.post(BASE + "/approvals", json={"run_id": rid, "offer_id": OFFER}).status_code == 409
+
+
+@pytest.mark.parametrize("problem,status", [("budget", 429), ("service", 503), ("timeout", 503)])
+def test_execution_failure_is_durable_and_private(client, monkeypatch, problem, status):
+    _, rid = plan(client)
+
+    def budget(ctx, kind):
+        if problem == "budget":
+            raise HTTPException(429, "Limit reached.")
+
+    async def unavailable(*args, **kwargs):
+        if problem == "timeout":
+            raise TimeoutError
+        raise RuntimeError("private error text")
+
+    monkeypatch.setattr(sourcing, "budget", budget)
+    monkeypatch.setattr(sourcing.AgentServiceImpl, "run_sourcing", unavailable)
+    response = client.post(f"{BASE}/runs/{rid}/execute", json={})
+    assert response.status_code == status
+    events = replay(client, rid)
+    assert events[-1]["type"] == "run.failed"
+    assert "private error text" not in response.text + str(events)
+    assert store.get("local", "runs", rid)["status"] == "failed"
+    assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 409
+
+
+def test_published_supplier_records_through_draft_history(client):
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=200, height=200)
+    data = BytesIO()
+    pdf.write(data)
+    uploaded = client.post(
+        BASE + "/files",
+        files={"file": ("Quality.pdf", data.getvalue(), "application/pdf")},
+        data={"supplier_id": "demo", "scope": "product", "reference": "Steel cable"},
+    ).json()
+    fid = uploaded["file_id"]
+
+    def publish_evidence():
+        draft = post(client, "/extractions", file_id=fid, profile_version=1, manual=True)
+        return post(client, f"/extractions/{draft['extraction_id']}/publish",
+                    fields={"document_type": "Quality"}, reviewed=True,
+                    expected_revision=draft["source_revision"])
+
+    file = publish_evidence()
+    offer = post(client, "/catalogue", supplier_id="demo", supplier_name="Cable Works",
+                 product_name="Steel cable", quantity="12.5", unit="m", price_minor=100,
+                 currency="INR", profile_id="general", attributes={}, lead_days=2, evidence_ids=[fid])
+    oid = offer["offer_id"]
+    published = post(client, f"/catalogue/{oid}/publish", draft_id=offer["draft_id"],
+                     expected_revision=None)
+    result = search(client, required_evidence=["Quality"])
+    assert result["offers"] == [published]
+    assert result["source_versions"][fid] == file["source_revision"]
+    item = post(client, "/approvals", run_id=result["run_id"], offer_id=oid)
+    draft = post(client, f"/approvals/{item['approval_id']}/confirm",
+                 approved=True, payload_hash=item["payload_hash"], idempotency_key="save")
+    assert client.get(BASE + "/drafts").json() == [draft]
+    assert publish_evidence()["source_revision"] != file["source_revision"]
+    assert client.get(BASE + "/drafts").json() == [{**draft, "stale": True}]
+    assert client.get(BASE + "/catalogue").json() == [published]

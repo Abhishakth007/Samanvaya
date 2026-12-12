@@ -49,14 +49,13 @@ and `assets/saved-scene-validation.json` for measurements.
 **Accessibility and limitations:** the viewer defaults to one play, offers pause
 and frame scrubbing, pauses when hidden and shows a static pose under reduced
 motion. Its eight JavaScript logic checks passed (`assets/preview-logic-validation.json`).
-The parent reviewer subsequently captured and inspected normal/reduced browser
+Normal and reduced-motion browser previews were captured and inspected using
 screenshots through a local loopback preview server: `design/review/motion-normal.png`
 and `design/review/motion-reduced.png`. Both paths passed with no page errors;
 the frozen gesture uses frame 12 and reduced motion uses static frame 0. Raw animated WebP
 does not provide preference detection or pause controls; use the viewer or sprite
-integration, and `team.png` when motion is reduced. Original supplied reference
-images were not attached in this task; visual review used the local reference
-analysis and existing renders. This is a rigid-part gesture study, not a skinned
+integration, and `team.png` when motion is reduced. Visual review used the local
+reference analysis and existing renders. This is a rigid-part gesture study, not a skinned
 armature, full action library or backend-driven product behavior. Animation is
 sampled at 12 fps for the small preview; the editable timeline runs at 24 fps.
 

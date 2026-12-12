@@ -1,16 +1,16 @@
-# The agreement between both developers
+# API and integration contracts
 
-This folder is the shared plug shape. If one developer changes the plug, the other must know before merging it. Version: **1**. Most product endpoints below are planned, not implemented.
+Version: **1**. This document defines the boundary between the product API and intelligence module. Interface changes require coordinated implementation and validation across consumers.
 
-## What works in the starter
+## Service endpoints
 
-`GET /healthz` → `{"status":"ok"}`.
+`GET /health` → `{"status":"ok"}`. Avoid `/healthz`: Cloud Run reserves some paths ending in `z` before requests reach the application.
 
 `GET /api/v1/ping` → `{"status":"ok","service":"samanvaya","contract_version":"1"}`.
 
-`GET /api/v1/me` deliberately returns **501** until real authentication exists. A fake successful login would hide unfinished work.
+`GET /api/v1/me` returns the signed-in account's personal workspace. Pass the workspace ID in the workspace query parameter to open a shared workspace. The owner manages roles through GET and PUT on the workspace members endpoint.
 
-## Product API — Developer A owns it
+## Product API
 
 Every private request carries `Authorization: Bearer <Firebase ID token>`. The server verifies the token and workspace membership. A workspace ID in a URL is a selector, never proof of permission. Supplier operations also check the permitted supplier IDs.
 
@@ -20,7 +20,7 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/
 | --- | --- | --- |
 | `GET /catalogue` | Allowed filters | Published offers and provenance only |
 | `POST /catalogue` | Supplier ID, profile/version, validated fields | Draft offer; no publication yet |
-| `POST /catalogue/{offer_id}/publish` | Expected current revision | New immutable revision; reject a stale edit with 409 |
+| `POST /catalogue/{offer_id}/publish` | Draft ID and expected current revision | New immutable revision; reject a stale edit with 409 |
 | `POST /files` | Multipart PDF/JPG/PNG, supplier, scope and reference | Private file ID and metadata; no extraction yet |
 | `GET /files/{file_id}` | Caller’s authorised file request | Original file bytes through the backend |
 | `POST /extractions` | `file_id`, `profile_version` | Bounded request that returns a persisted extraction draft; no background job is silently abandoned |
@@ -30,25 +30,25 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/
 | `POST /runs` | Request ID, expected requirement version, idempotency key | Persisted run ID in `planned`; this call does not launch work |
 | `POST /runs/{id}/execute` | Run ID already bound to the caller | Await bounded agent execution; persist events while the request is active; duplicate execution returns the existing state |
 | `GET /runs/{id}/events?after=42` | Last seen sequence | Authenticated SSE stream / replay of public events |
-| `POST /approvals` | Exact proposal, requirement/source versions | Review ID, payload hash, expiry; no action yet |
-| `POST /approvals/{id}/confirm` | Explicit approval and idempotency key | Atomic version check + one saved draft, or 409/410; never send or reserve |
+| `POST /approvals` | Run ID and offer ID. Server binds current versions | Review ID, payload hash, expiry; no action yet |
+| `POST /approvals/{id}/confirm` | Payload hash, explicit approval and idempotency key | Atomic version check + one saved draft, or 409/410; never send or reserve |
 | `GET /drafts` | Allowed workspace | Drafts with stale/current status and their source snapshot |
 
 Use JSON error bodies with `error.code`, `error.message`, `error.request_id`. Use 401 for missing/invalid login, 403 for insufficient membership, 404 for an inaccessible individual record, 409 for stale versions, 410 for expired approval, 422 for invalid fields, 429 for limits and 503 for a temporary dependency failure. Do not leak private record names in errors.
 
-The starter currently uses FastAPI’s default error format. Introduce the agreed product error shape with the first product router, and update tests together.
+The client reads error.message and the HTTP status. The service adds a request identifier to API errors.
 
-## Python connection — both developers agree on this
+## Python interfaces
 
-The typed interface is [ports.py](../apps/api/src/samanvaya/product/ports.py). Developer A implements `ToolGateway`; Developer B implements `AgentService`.
+The typed interface is [ports.py](../apps/api/src/samanvaya/product/ports.py). The product module implements `ToolGateway`; the intelligence module implements `AgentService`.
 
-1. A authenticates the person, loads their membership and creates `RequestContext`.
-2. A verifies that the persisted run belongs to this caller/workspace and calls `AgentService.run_sourcing(context, requirement, gateway, run_id=run_id)`. B uses that server-supplied run ID for its events; it never takes a run ID from model output or a shared global variable.
-3. B searches and reads through the gateway. B cannot construct a new user/workspace identity from a model message.
-4. B sends **public task facts** to `gateway.emit_event`. A adds the workspace, event ID, sequence and server timestamp, then stores it.
-5. B returns a proposal. A rechecks deterministic business constraints. Only A’s approval endpoint can create the approved draft.
+1. The product API authenticates the caller, loads membership and creates `RequestContext`.
+2. The product API verifies ownership of the persisted run and calls `AgentService.run_sourcing(context, requirement, gateway, run_id=run_id)`. Events use that server-supplied run ID, never a value from model output or a shared global variable.
+3. The intelligence module searches and reads through the gateway. It cannot construct a new user/workspace identity from a model message.
+4. The intelligence module sends public task facts to `gateway.emit_event`. The product module adds the workspace, event ID, sequence and server timestamp, then stores the event.
+5. The intelligence module returns a proposal. The product API rechecks deterministic constraints. Only the approval endpoint can create an approved draft.
 
-The document entry point is `AgentService.extract_document(context, file_id, profile_version, gateway)`. Only the explicitly allowed extraction tool invokes it. It returns suggested fields with source references and uncertainty. A stores the draft; the supplier reviews it.
+The document entry point is `AgentService.extract_document(context, file_id, profile_version, gateway)`. Only the explicitly allowed extraction tool invokes it. It returns suggested fields with source references and uncertainty. The product module stores the draft for supplier review.
 
 The manager speaks to the buyer. Specialists perform bounded tasks. Do not require five separate Cloud Run services or an agent-to-agent network protocol for this first version.
 
@@ -64,7 +64,7 @@ Persist every public event before streaming it. Sequence numbers increase within
 
 ## Voice connection
 
-Reserve `/ws/v1/live`. B builds the live router; A mounts it in `main.py` and injects an `authorize_session` callback plus the gateway. Define its exact callable signature together before chunk 5.
+The live router at `/ws/v1/live` accepts a first JSON message with wid and token. The router verifies buyer access before opening a Gemini session. Dictation is handed to the editable form and cannot perform approval actions.
 
 The browser sends the Firebase ID token in the first message. Reject missing/invalid auth after a short timeout, check Origin against an allowlist, and open no Gemini session before membership succeeds. Do not put bearer tokens in URLs. Stop playback on interruption. Keep transcripts editable; speech alone never approves a draft.
 
@@ -74,4 +74,4 @@ Use integer minor currency units: ₹42 is `price_minor: 4200`, with `currency: 
 
 Supplier observations, receipt time, publication time, expiry, source IDs and revisions travel with an offer. Published revisions are immutable. A requirement change increments its version. A stock change invalidates dependent proposals. Approval binds the exact proposal hash and all relevant versions and expires after five minutes in the first implementation.
 
-Both developers add a contract test before changing any of these shapes. Earlier schemas under `design/` are design studies; this folder governs the implementation.
+Add a contract test when changing an interface shape. This folder governs the implementation contract.

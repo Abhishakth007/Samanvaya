@@ -8,9 +8,9 @@ Cream canvas #F7F8F2, pine ink #173D35, teal action #176653, mint stage #DCEBE3,
 
 ## Character production brief
 
-Purpose: locally rendered UI mascots. Smooth toy robots with oversized rounded helmets, inset dark faces and tiny bodies, following the user's latest robot references. The earlier fur project informs the soft lighting, while REFERENCE_ANALYSIS.md defines the final character direction. Five roles: manager, supplier, evidence, alternatives, documents. Manager height 1.7 units; specialists 1.4. Separate root transforms, front faces -Y, feet sit above floor-level origin. Warm broad key and cool soft fill, orthographic three-quarter view. Procedural materials; no external textures. Target under 35k evaluated triangles per bot. No physics/collision requirement for raster UI assets. Export editable .blend and transparent PNG character portraits; prototype motion uses CSS on portraits. See the Blender render report for the delivered motion study and its limits.
+Purpose: locally rendered UI mascots. Smooth toy robots with oversized rounded helmets, inset dark faces and tiny bodies. REFERENCE_ANALYSIS.md describes the character references. Five roles: manager, supplier, evidence, alternatives, documents. Manager height 1.7 units; specialists 1.4. Separate root transforms, front faces -Y, feet sit above floor-level origin. Warm broad key and cool soft fill, orthographic three-quarter view. Procedural materials; no external textures. Target under 35k evaluated triangles per bot. No physics/collision requirement for raster UI assets. Export editable .blend and transparent PNG character portraits; prototype motion uses CSS on portraits. See the Blender render report for the delivered motion study and its limits.
 
-Blender MCP is unavailable in this session; use isolated background Blender through a reproducible bpy script. All outputs stay in this workspace. Never modify the reference project or an open artist scene. Use Cycles GPU if available, record fallback. No GCP compute required.
+Build assets in background Blender through the reproducible bpy script. Keep outputs within the design directory. The current builder requires Cycles OPTIX; see the render report for reproduction commands and limitations. No GCP compute is required.
 
 ## Motion vocabulary
 

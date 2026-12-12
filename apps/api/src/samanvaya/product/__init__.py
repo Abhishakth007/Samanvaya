@@ -1,1 +1,1 @@
-"""Developer A: authentication, supplier facts, storage, requests and approvals."""
+"""Authentication, supplier records, requests and approval workflows."""

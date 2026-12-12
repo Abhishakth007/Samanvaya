@@ -22,3 +22,4 @@ gha-creds-*.json
 *credentials*.json
 .DS_Store
 .gcp-local/
+.local-only/

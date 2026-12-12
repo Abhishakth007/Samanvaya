@@ -1,1 +1,49 @@
-:root{font:16px/1.6 system-ui,sans-serif;color:#202a32;background:#f6f7f8}body{margin:0}main{max-width:850px;margin:64px auto;padding:0 24px}.eyebrow{font-size:12px;letter-spacing:.1em}h1{font-size:36px;line-height:1.2}h2{font-size:20px}nav{display:flex;gap:12px;flex-wrap:wrap;margin:28px 0}a{display:inline-block;color:#154d76;padding:10px 16px;border:1px solid #aab8c2;border-radius:6px;text-decoration:none;min-height:24px}a:focus-visible{outline:3px solid #154d76;outline-offset:3px}section{padding:20px 24px;background:white;border:1px solid #d8dfe5;border-radius:8px;margin:18px 0}.note{color:#53616b}
+:root{font-family:Inter,"Segoe UI",system-ui,sans-serif;color:#182b29;background:#f6f7f5;font-synthesis:none;line-height:1.5}
+*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.6}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #3b8cbb;outline-offset:2px}
+.sam-brand{display:inline-flex;align-items:center;gap:8px;font-size:21px;letter-spacing:-.85px;font-weight:720;color:#0a5246}
+.sam-bar{background:white;border-bottom:1px solid #dce3e0}
+.sam-bar>div,.sam-body{max-width:1390px;margin:auto;padding:0 32px}
+.sam-bar>div{display:flex;align-items:center;gap:28px;min-height:70px}
+.sam-bar nav{display:flex;gap:24px;margin-left:22px}
+.sam-bar nav a{padding:24px 2px 21px;text-decoration:none;color:#536763;font-size:14px;font-weight:560;border-bottom:3px solid transparent}
+.sam-bar nav a[aria-current]{border-color:#006958;color:#006958}
+.sam-company{margin-left:auto;font-size:14px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sam-bar button,.sam-loading button{border:1px solid #d1dcd8;border-radius:7px;background:white;padding:7px 13px;font-size:13px}
+.sam-body{padding-top:32px;padding-bottom:64px}
+.sam-login{display:grid;grid-template-columns:1.07fr 1fr;min-height:100dvh;background:white}
+.sam-story{display:flex;flex-direction:column;justify-content:space-between;padding:7vh 6vw 4vh;background:#e3efe8;color:#113e35}
+.sam-story>div{padding:8vh 0 0}
+.sam-kicker{font-size:12px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase}
+.sam-story h1{font-family:Georgia,serif;font-weight:400;letter-spacing:-.04em;font-size:clamp(40px,4.4vw,84px);line-height:1.08;margin:18px 0}
+.sam-story p{max-width:455px;font-size:17px;color:#355c52}
+.sam-story img{width:100%;max-width:720px;align-self:center}
+.sam-entry,.sam-loading{display:grid;place-items:center;padding:32px}
+.sam-loading{align-content:center;min-height:85vh}
+.sam-form{width:100%;max-width:390px;display:grid;gap:19px;align-content:start}
+.sam-form h2{margin:0;font-size:32px;line-height:1.14;letter-spacing:-1px;font-weight:630}
+.sam-form p{margin:0;font-size:15px;color:#536763}
+.sam-form label{display:grid;gap:7px;font-size:14px;font-weight:550}
+.sam-form input,.sam-form select{background:white;width:100%;min-width:0;border:1px solid #b2c2be;border-radius:8px;padding:12px 14px;font-size:15px;font-weight:400}
+.sam-form button{background:#006958;color:white;border:0;padding:13px 18px;border-radius:8px;font-size:15px;font-weight:620}
+.sam-links{display:flex;justify-content:space-between}
+.sam-form .sam-link,.sam-links button{padding:6px 0;border:0;background:none;color:#006958;font-size:14px}
+.sam-form [role=alert]{color:#904212;font-size:14px}
+.sam-account{max-width:1000px;margin:auto}
+.sam-account h1{margin-bottom:0;letter-spacing:-1px}
+.sam-account h2{font-size:23px}
+.sam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr));gap:22px;align-items:start;margin-top:30px}
+.sam-grid .sam-form{padding:26px;background:white;border:1px solid #dce3e0;border-radius:13px;max-width:none;min-width:0;overflow-wrap:anywhere}
+.sam-grid form{display:grid;gap:15px}
+.sam-member{padding-top:12px;font-size:14px;border-top:1px solid #dce3e0}
+.sam-notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#173d35;color:white;border-radius:10px;padding:14px 24px}
+@media(max-width:850px){
+.sam-bar>div{gap:12px;padding:14px 16px 0;flex-wrap:wrap}
+.sam-bar nav{order:3;width:100%;margin:0;gap:22px}
+.sam-bar nav a{padding:8px 0 11px}
+.sam-company{display:none}.sam-bar button{margin-left:auto}
+.sam-body{padding:20px 16px 44px}
+.sam-login{grid-template-columns:1fr;align-content:start}
+.sam-story{padding:22px 24px;flex-direction:row;align-items:center}
+.sam-story>div{display:none}.sam-story img{width:36%;max-width:180px}
+.sam-entry{padding:10vh 26px 32px}.sam-grid .sam-form{padding:18px}
+}

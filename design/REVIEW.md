@@ -1,8 +1,6 @@
 # Review outcome
 
-Ready to use as the design reference for the first build. Reviewed on 12 December 2026.
-
-Three coding agents worked in parallel: Volta built the interactive UI, Darwin built and rendered the Blender characters, and Schrodinger produced the UI/event contracts. The coordinating reviewer created the Figma layouts and state gallery, integrated the work and performed browser checks.
+Design prototype validation record, 12 December 2026. These checks describe the reference assets; they do not approve a final visual direction or establish production readiness.
 
 Delivered: ten editable Figma screens, the interactive buyer/supplier prototype, an 18-card state gallery with 11 voice states, five editable Blender characters, a two-second gesture study, and implementation contracts.
 
@@ -14,6 +12,6 @@ Review found and fixed two workflow defects: attaching a document reset its chos
 
 Contract validation passed for 61 example events and 11 malformed-payload rejection cases. Blender checked all 49 timeline frames for stable placement, loop closure, camera margins and geometry budgets. Rendering used the local RTX 5050, with no GCP deployment.
 
-Scope: this approval is for a design prototype and build handoff. The prototype keeps data in memory, publishes the first CSV row, and uses manual entry for user-uploaded certificates. Gemini voice, extraction/OCR, authentication, tenant enforcement, persistence and real supplier integrations remain implementation work. Browser checks cover representative workflows; they are not a full accessibility or production-security audit.
+Scope: design prototype and reference assets. The prototype keeps data in memory, publishes the first CSV row, and uses manual entry for user-uploaded certificates. Gemini voice, extraction/OCR, authentication, tenant enforcement, persistence and real supplier integrations remain implementation work. Browser checks cover representative workflows; they are not a full accessibility or production-security audit.
 
-Run the local review server with `node design/review-server.cjs`. The two review scripts use the Playwright installation already present on this machine; adjust their module/executable paths on another computer.
+Run the local review server with `node design/review-server.cjs`. Review scripts require an installed `playwright-core` module and a compatible Chromium executable. Set `PLAYWRIGHT_MODULE` to its resolved module path if it is outside Node's module search path, and set `CHROMIUM_EXECUTABLE` to the installed browser executable. No dependencies or browsers are downloaded by these scripts.

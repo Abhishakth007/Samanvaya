@@ -1,0 +1,735 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { api, download, type Session } from './api';
+import './supplier.css';
+
+type Fields = Record<string, string>;
+const profiles = {
+  general: ['category', 'specification'],
+  textiles: ['composition', 'gsm', 'width', 'batch'],
+  food: ['ingredients', 'allergens', 'shelf_life', 'storage', 'batch'],
+};
+type Profile = keyof typeof profiles;
+type Product = {
+  supplier_id: string;
+  supplier_name: string;
+  product_name: string;
+  profile_id: Profile;
+  quantity: string;
+  unit: string;
+  price_minor: number;
+  currency: string;
+  lead_days: number | null;
+  attributes: Fields;
+  evidence_ids: string[];
+  observed_at: string | null;
+  expires_at: string | null;
+};
+type Offer = Product & { offer_id: string; source_revision: string; published_at: string };
+type Draft = Product & { offer_id: string; draft_id: string };
+type Evidence = {
+  file_id: string;
+  name: string;
+  supplier_id: string;
+  scope: string;
+  reference: string;
+  status: 'uploaded' | 'published';
+  source_revision: string;
+  fields: Fields;
+};
+type Extraction = {
+  extraction_id: string;
+  file_id: string;
+  source_revision: string;
+  suggested_fields: Record<string, unknown>;
+  page_references: Record<string, number[]>;
+  uncertain_fields: string[];
+};
+
+const icons = {
+  add: 'M12 5v14M5 12h14',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
+  download: 'M12 3v13m-5-5 5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2',
+  close: 'M6 6l12 12M6 18 18 6',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  refresh: 'M20 10a8 8 0 1 0-1 6M20 4v6h-6',
+  file: 'M6 2h8l5 5v15H5V2h1m8 0v6h5M9 12h6m-6 4h4',
+  box: 'M3 7l9-5 9 5v10l-9 5-9-5Zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5',
+  edit: 'm4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1Zm10-10 4 4',
+};
+function Icon({ name }: { name: keyof typeof icons }) {
+  return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>;
+}
+
+function label(key: string) {
+  return key === 'gsm' ? 'GSM' : key.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+}
+function stamp(value: string | null) {
+  return value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown';
+}
+function localTime(value: string | null) {
+  if (!value) return '';
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+}
+function digits(currency: string) {
+  return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+}
+function priceText(minor: number, currency: string) {
+  const n = digits(currency);
+  const s = String(minor).padStart(n + 1, '0');
+  return n ? s.slice(0, -n) + '.' + s.slice(-n) : s;
+}
+function minorUnits(price: string, currency: string) {
+  if (!/^[A-Z]{3}$/.test(currency)) throw Error('Use a three-letter currency code.');
+  const scale = digits(currency);
+  const [whole, fraction = ''] = price.split('.');
+  const amount = Number(whole + fraction.padEnd(scale, '0'));
+  if (!/^\d+(\.\d+)?$/.test(price) || fraction.length > scale || !Number.isSafeInteger(amount))
+    throw Error('Enter a valid price with up to ' + scale + ' decimal places for ' + currency + '.');
+  return amount;
+}
+function money(p: Product) {
+  return p.currency + ' ' + priceText(p.price_minor, p.currency);
+}
+function stockText(p: Product) {
+  const [whole, fraction] = p.quantity.split('.');
+  const count = BigInt(whole).toLocaleString('en-IN') + (fraction ? '.' + fraction : '');
+  return count + ' ' + (p.unit === 'piece' && !/^0*1(\.0+)?$/.test(p.quantity) ? 'pieces' : p.unit);
+}
+function message(error: unknown) {
+  if (error instanceof Error && 'status' in error && error.status === 409)
+    return 'This record changed. Close this window and refresh the catalogue before reviewing the latest version.';
+  return error instanceof Error ? error.message : 'Could not complete this action. Please try again.';
+}
+
+type Pair = { key: string; value: string; source?: string; custom?: boolean };
+function pairs(fields: Fields): Pair[] {
+  return Object.entries(fields).map(([key, value]) => ({ key, value }));
+}
+function toFields(rows: Pair[]) {
+  const entries = rows.map(({ key, value }) => [key.trim(), value.trim()]).filter(([, value]) => value);
+  if (entries.some(([key]) => !key)) throw Error('Give each value a field name.');
+  if (entries.length > 64 || entries.some(([key, value]) => key.length > 80 || value.length > 1000))
+    throw Error('Use up to 64 fields, with names up to 80 characters and values up to 1,000 characters.');
+  if (new Set(entries.map(([key]) => key.toLowerCase())).size !== entries.length)
+    throw Error('Use a different name for each field.');
+  return Object.fromEntries(entries) as Fields;
+}
+function FieldsEditor({ rows, onChange, extraction }: {
+  rows: Pair[]; onChange: (rows: Pair[]) => void; extraction?: Extraction;
+}) {
+  function update(i: number, patch: Partial<Pair>) {
+    onChange(rows.map((row, index) => i === index ? { ...row, ...patch } : row));
+  }
+  return <>
+    {rows.map(({ key, value, source }, i) => {
+      const pages = source && extraction && Object.hasOwn(extraction.page_references, source)
+        ? extraction.page_references[source] : undefined;
+      const uncertain = source && extraction?.uncertain_fields.includes(source);
+      return <div key={i} className="sp-pair">
+        <input aria-label={'Field name ' + (i + 1)} placeholder="Field name" value={key}
+          onChange={e => update(i, { key: e.target.value })} />
+        <textarea aria-label={'Value for ' + (key || 'field ' + (i + 1))} placeholder="Value" value={value}
+          rows={value.length > 45 || value.includes('\n') ? 3 : 1}
+          onChange={e => update(i, { value: e.target.value })} />
+        <button type="button" className="sp-icon" aria-label={'Remove ' + (key || 'field ' + (i + 1))}
+          onClick={() => onChange(rows.filter((_, index) => index !== i))}><Icon name="close" /></button>
+        {source && extraction && <small>{source} · {pages?.length ? 'Page ' + pages.join(', ') : 'No page reference'}
+          {uncertain && <strong className="sp-warning"> · Uncertain</strong>}</small>}
+      </div>;
+    })}
+    <button type="button" className="sp-link" onClick={() => onChange([...rows, { key: '', value: '' }])}>
+      <Icon name="add" />Add field</button>
+  </>;
+}
+
+function Dialog({ title, children, close, busy, error }: {
+  title: string; children: ReactNode; close: () => void; busy: string; error: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  useEffect(() => {
+    ref.current?.querySelector('.sp-scroll')?.scrollTo(0, 0);
+    ref.current?.querySelector<HTMLElement>('h2')?.focus();
+  }, [title]);
+  return <dialog ref={ref} aria-labelledby="sp-heading" onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
+    <div className="sp-heading"><h2 id="sp-heading" tabIndex={-1}>{title}</h2>
+      <button type="button" className="sp-icon" aria-label="Close" disabled={!!busy} onClick={close}><Icon name="close" /></button>
+    </div>
+    <div className="sp-scroll"><fieldset disabled={!!busy}>{children}</fieldset></div>
+    {(error || busy) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>{error || busy}</div>}
+  </dialog>;
+}
+
+type Edit = {
+  product_name: string;
+  supplier_name: string;
+  profile_id: Profile;
+  quantity: string;
+  unit: string;
+  price: string;
+  currency: string;
+  lead_days: string;
+  observed_at: string;
+  expires_at: string;
+  evidence_ids: string[];
+  rows: Pair[];
+};
+function startEdit(name: string, p?: Offer): Edit {
+  return {
+    supplier_name: p?.supplier_name ?? name, product_name: p?.product_name ?? '', profile_id: p?.profile_id ?? 'general',
+    quantity: p?.quantity ?? '', unit: p?.unit ?? 'piece', price: p ? priceText(p.price_minor, p.currency) : '',
+    currency: p?.currency ?? 'INR', lead_days: p?.lead_days?.toString() ?? '',
+    observed_at: localTime(p?.observed_at ?? null), expires_at: localTime(p?.expires_at ?? null),
+    evidence_ids: p?.evidence_ids ?? [], rows: pairs(p?.attributes ?? {}),
+  };
+}
+function productInput(edit: Edit, supplier_id: string, original?: Offer): Product {
+  const clean = (s: string) => s.trim();
+  const { profile_id, quantity, lead_days, evidence_ids } = edit;
+  const currency = clean(edit.currency).toUpperCase();
+  if (![edit.product_name, edit.supplier_name, edit.unit].every(s => clean(s)))
+    throw Error('Enter a product, supplier name and unit.');
+  if (!Object.hasOwn(profiles, profile_id)) throw Error('Choose general, textiles or food.');
+  if (!/^\d{1,18}(\.\d{1,9})?$/.test(quantity)) throw Error('Enter non-negative stock with up to 18 digits and 9 decimal places.');
+  if (lead_days && (!/^\d+$/.test(lead_days) || Number(lead_days) > 36500))
+    throw Error('Lead time must be a whole number of days from 0 to 36,500.');
+  const date = (s: string, previous?: string | null) =>
+    previous && localTime(previous) === s ? previous : s ? new Date(s).toISOString() : null;
+  const observed_at = date(edit.observed_at, original?.observed_at);
+  const expires_at = date(edit.expires_at, original?.expires_at);
+  if (observed_at && expires_at && Date.parse(expires_at) <= Date.parse(observed_at))
+    throw Error('Expiry must be after the observation time.');
+  return {
+    supplier_id, supplier_name: clean(edit.supplier_name), product_name: clean(edit.product_name),
+    profile_id, quantity, unit: clean(edit.unit), price_minor: minorUnits(clean(edit.price), currency),
+    currency, lead_days: lead_days ? Number(lead_days) : null, observed_at, expires_at,
+    evidence_ids, attributes: toFields(edit.rows),
+  };
+}
+
+function ProductForm({ value, change, files, stock, submit, cancel }: {
+  value: Edit; change: (edit: Edit) => void; files: Evidence[]; stock: boolean;
+  submit: () => void; cancel: () => void;
+}) {
+  const set = (patch: Partial<Edit>) => change({ ...value, ...patch });
+  const keys = profiles[value.profile_id];
+  const custom = value.rows.filter(row => !keys.includes(row.key) || row.custom);
+  const standard = value.rows.filter(row => keys.includes(row.key) && !row.custom);
+  const published = files.filter(file => file.status === 'published');
+  const unavailable = value.evidence_ids.filter(id => !published.some(file => file.file_id === id));
+  const { quantity, unit, evidence_ids } = value;
+
+  return <form onSubmit={e => { e.preventDefault(); submit(); }}>
+    <div className="sp-body">
+      {stock ? <div><h3>{value.product_name}</h3><p>{value.supplier_name} · {value.currency} {value.price} per {unit}</p></div> :
+        <div className="sp-grid">
+          <label className="sp-wide">Product name<input required value={value.product_name}
+            onChange={e => set({ product_name: e.target.value })} /></label>
+          <label>Supplier name<input required value={value.supplier_name}
+            onChange={e => set({ supplier_name: e.target.value })} /></label>
+          <label>Business profile<select value={value.profile_id}
+            onChange={e => set({ profile_id: e.target.value as Profile })}>
+            {Object.keys(profiles).map(key => <option key={key} value={key}>{label(key)} v1</option>)}
+          </select></label>
+        </div>}
+      <div className="sp-grid">
+        <label>Available stock<input inputMode="decimal" required value={quantity}
+          onChange={e => set({ quantity: e.target.value })} /></label>
+        <label>Unit<input required value={unit} readOnly={stock} onChange={e => set({ unit: e.target.value })} /></label>
+        {!stock && <>
+          <label>Price per unit<input inputMode="decimal" required value={value.price}
+            onChange={e => set({ price: e.target.value })} /></label>
+          <label>Currency<input required maxLength={3} value={value.currency}
+            onChange={e => set({ currency: e.target.value.toUpperCase() })} /></label>
+          <label>Lead time (days)<input inputMode="numeric" placeholder="Unknown" value={value.lead_days}
+            onChange={e => set({ lead_days: e.target.value })} /></label>
+        </>}
+      </div>
+      <div className="sp-section">
+        <h3>Stock dates</h3>
+        <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}. Leave unknown dates blank.</p>
+        <div className="sp-grid">
+          <label>Observed at<input type="datetime-local" step="1" value={value.observed_at}
+            onChange={e => set({ observed_at: e.target.value })} /></label>
+          <label>Expires at<input type="datetime-local" step="1" value={value.expires_at}
+            onChange={e => set({ expires_at: e.target.value })} /></label>
+        </div>
+        <button type="button" className="sp-link" onClick={() => set({ observed_at: localTime(new Date().toISOString()) })}>
+          Use current observation time</button>
+      </div>
+      {!stock && <>
+        <div className="sp-section">
+          <h3>{label(value.profile_id)} attributes</h3>
+          <div className="sp-grid">
+            {keys.map(key => <label key={key}>{label(key)}
+              <input value={standard.find(row => row.key === key)?.value ?? ''}
+                onChange={e => set({ rows: [...value.rows.filter(row => row.key !== key || row.custom),
+                  { key, value: e.target.value }] })} />
+            </label>)}
+          </div>
+          <FieldsEditor rows={custom} onChange={rows => set({ rows: [...standard, ...rows.map(row => ({ ...row, custom: true }))] })} />
+        </div>
+        <div className="sp-section"><h3>Certificates &amp; evidence</h3>
+          {published.length === 0 && <p>Publish a document in Evidence, then edit this product to link it.</p>}
+          {published.map(file => <label className="sp-check" key={file.file_id}>
+            <input type="checkbox" checked={evidence_ids.includes(file.file_id)}
+              onChange={e => set({ evidence_ids: e.target.checked ? [...evidence_ids, file.file_id] :
+                evidence_ids.filter(id => id !== file.file_id) })} />
+            <span>{file.name}<small>{label(file.scope)} · {file.reference}</small></span>
+          </label>)}
+          {unavailable.map(id => <label className="sp-check" key={id}>
+            <input type="checkbox" checked onChange={() => set({ evidence_ids: evidence_ids.filter(key => key !== id) })} />
+            Linked document unavailable · {id}
+          </label>)}
+        </div>
+      </>}
+    </div>
+    <div className="sp-footer"><button type="button" onClick={cancel}>Cancel</button>
+      <button className="sp-primary">Review draft</button></div>
+  </form>;
+}
+
+function Details({ fields }: { fields: Fields }) {
+  return <dl>{Object.entries(fields).map(([key, value]) =>
+    <div key={key}><dt>{label(key)}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function ReviewProduct({ draft, original, files, back, publish }: {
+  draft: Draft; original?: Offer; files: Evidence[]; back: () => void; publish: () => void;
+}) {
+  return <>
+    <div className="sp-body">
+      <div><span className="sp-badge sp-pending">Unpublished draft</span><h3>{draft.product_name}</h3>
+        <p>{draft.supplier_name} · {draft.supplier_id} · {label(draft.profile_id)} v1</p></div>
+      <Details fields={{
+        Stock: (original ? stockText(original) + ' → ' : '') + stockText(draft),
+        Price: money(draft) + ' per ' + draft.unit,
+        'Lead time': draft.lead_days == null ? 'Unknown' : draft.lead_days + ' days',
+        'Observed at': stamp(draft.observed_at), 'Expires at': stamp(draft.expires_at),
+        Evidence: draft.evidence_ids.map(id => {
+          const file = files.find(f => f.file_id === id);
+          return file ? file.name + ' · ' + label(file.scope) + ' · ' + file.reference : id;
+        }).join('\n') || 'None linked',
+      }} />
+      {Object.keys(draft.attributes).length > 0 && <Details fields={draft.attributes} />}
+      {original && <div><small>Current revision · {original.source_revision}</small>
+        <p>Publishing replaces the current offer. Buyers will need to recheck results that used this revision.</p></div>}
+    </div>
+    <div className="sp-footer"><button onClick={back}>Back to edit</button>
+      <button className="sp-primary" onClick={publish}>Publish offer</button></div>
+  </>;
+}
+
+function UploadForm({ submit }: { submit: (form: FormData) => void }) {
+  return <form onSubmit={e => { e.preventDefault(); submit(new FormData(e.currentTarget)); }}>
+    <div className="sp-body">
+      <label>Original document<input type="file" name="file" required accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" /></label>
+      <p>Up to 5 MB. Use an unlocked PDF of up to 5 pages, or a JPG or PNG up to 20 MP.</p>
+      <label>Applies to<select name="scope">
+        <option value="company">Company</option><option value="product">Product</option><option value="batch">Batch</option>
+      </select></label>
+      <label>Reference<input name="reference" required placeholder="Company, product or batch identifier" /></label>
+    </div>
+    <div className="sp-footer"><button className="sp-primary"><Icon name="upload" />Upload document</button></div>
+  </form>;
+}
+
+function DocumentInfo({ file, save }: { file: Evidence; save: () => void }) {
+  return <div>
+    <h3>{file.name}</h3>
+    <p>{label(file.scope)} · {file.reference}</p>
+    <small>Revision · {file.source_revision}</small>
+    <button className="sp-link" type="button" onClick={save}><Icon name="download" />Download original</button>
+  </div>;
+}
+
+function ReviewEvidence({ file, extraction, manual, save, submit }: {
+  file: Evidence; extraction: Extraction; manual: boolean; save: () => void; submit: (rows: Pair[]) => void;
+}) {
+  const [rows, setRows] = useState<Pair[]>(() => {
+    const suggested = extraction.suggested_fields;
+    const names = new Set([...Object.keys(suggested), ...extraction.uncertain_fields, ...Object.keys(file.fields)]);
+    if (!names.size) ['issuer', 'certificate_id', 'covered_product', 'issued_on', 'expires_on'].forEach(key => names.add(key));
+    return [...names].map(key => {
+      const value = Object.hasOwn(suggested, key) ? suggested[key] : undefined;
+      return {
+        key, source: !manual && (value !== undefined || extraction.uncertain_fields.includes(key)) ? key : undefined,
+        value: value == null ? (Object.hasOwn(file.fields, key) ? file.fields[key] : '') :
+          typeof value === 'object' ? JSON.stringify(value) : String(value),
+      };
+    });
+  });
+  const [reviewed, setReviewed] = useState(false);
+  return <form onSubmit={e => { e.preventDefault(); if (reviewed) submit(rows); }}>
+    <div className="sp-body">
+      <DocumentInfo file={file} save={save} />
+      <div className="sp-section">
+        <h3>{manual ? 'Document fields' : 'Suggested fields'}</h3>
+        <p>Check each value against the original. Leave unknown values blank. Publication confirms your review only. It does not verify authenticity.</p>
+        <FieldsEditor rows={rows} extraction={extraction} onChange={next => { setRows(next); setReviewed(false); }} />
+      </div>
+      <label className="sp-check"><input type="checkbox" required checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
+        I reviewed these fields against the original document.</label>
+    </div>
+    <div className="sp-footer"><button className="sp-primary" disabled={!reviewed}>Publish evidence</button></div>
+  </form>;
+}
+
+
+// CSV rows stay local until the supplier opens a row and requests a draft.
+const columns = ['product_name', 'quantity', 'unit', 'price', 'currency', 'supplier_name', 'profile_id', 'lead_days'];
+type ImportRow = { row: number; edit: Edit; issue: string; published?: boolean };
+
+function parseCsv(text: string, supplierId: string, name: string): ImportRow[] {
+  const records: string[][] = [];
+  let record: string[] = [], field = '', quoted = false, closed = false;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i] ?? '\n';
+    if (quoted) {
+      if (c !== '"') field += c;
+      else if (text[i + 1] === '"') { field += '"'; i++; }
+      else { quoted = false; closed = true; }
+    } else if (c === ',' || c === '\r' || c === '\n') {
+      record.push(field.trim());
+      field = '';
+      closed = false;
+      if (c !== ',') {
+        if (record.some(Boolean)) records.push(record);
+        record = [];
+      }
+    } else if (c === '"' && !field && !closed) quoted = true;
+    else if (c === '"' || closed) throw Error('Check quotation marks in the CSV.');
+    else field += c;
+  }
+  if (quoted) throw Error('The last quoted value is incomplete.');
+  const keys = records.shift()?.map(k => k.toLowerCase().replace(/\s+/g, '_')) ?? [];
+  if (!records.length || !['product_name', 'quantity', 'price'].every(key => keys.includes(key)))
+    throw Error('Include product_name, quantity and price headers and at least one product.');
+  if (new Set(keys).size !== keys.length || keys.some(k => !columns.includes(k) && !/^attribute\..+/.test(k)))
+    throw Error('Use unique template headers and prefix custom columns with “attribute.”');
+  if (records.length > 500) throw Error('Import up to 500 products at a time.');
+  return records.map((cells, index) => {
+    if (cells.length !== keys.length) throw Error('Check the number of columns in row ' + (index + 2) + '.');
+    const data = Object.fromEntries(keys.map((key, i) => [key, cells[i]]));
+    const profile = data.profile_id?.toLowerCase() || 'general';
+    if (!Object.hasOwn(profiles, profile)) throw Error('Unknown business profile in row ' + (index + 2) + '.');
+    const edit: Edit = {
+      ...startEdit(data.supplier_name || name), product_name: data.product_name, quantity: data.quantity,
+      unit: data.unit || 'piece', price: data.price, currency: data.currency?.toUpperCase() || 'INR',
+      profile_id: profile as Profile, lead_days: data.lead_days ?? '',
+      rows: keys.filter(key => key.startsWith('attribute.')).map(key => ({ key: key.slice(10), value: data[key] })),
+    };
+    let issue = '';
+    try { productInput(edit, supplierId); } catch (error) { issue = message(error); }
+    return { row: index + 2, edit, issue };
+  });
+}
+
+function ImportList({ rows, load, open }: {
+  rows: ImportRow[]; load: (file: File) => void; open: (row: ImportRow) => void;
+}) {
+  return <div className="sp-body">
+    <p>Import new products only. Use prices per unit in major currency units, for example 42.50.
+      Blank unit, currency and profile default to piece, INR and general.</p>
+    <div><a className="sp-link" download="catalogue-template.csv"
+      href={'data:text/csv;charset=utf-8,' + encodeURIComponent(columns.join(',') + '\r\n')}>
+      <Icon name="download" />Download template</a>
+      <small>Use attribute.color or another attribute.* column for extra fields.</small>
+    </div>
+    <label>CSV file<input type="file" accept=".csv,text/csv" onChange={e => {
+      const file = e.target.files?.[0];
+      if (file) load(file);
+      e.target.value = '';
+    }} /></label>
+    {!!rows.length && <div>
+      <h3>{rows.filter(row => !row.issue && !row.published).length} ready · {rows.filter(row => row.published).length} published</h3>
+      <p>Review and publish one row at a time. Closing this window or choosing a new file clears this list.</p>
+      {rows.map(({ row, edit, issue, published }, i) => <div key={row} className="sp-line">
+        <div><strong>{row}. {edit.product_name || 'Missing name'}</strong>
+          <small>{edit.supplier_name} · {edit.quantity} {edit.unit} · {edit.currency} {edit.price}</small>
+          {issue && !published && <small className="sp-warning">{issue}</small>}</div>
+        {published ? <span className="sp-badge">Published</span> :
+          <button onClick={() => open(rows[i])}>{issue ? 'Correct' : 'Review'}</button>}
+      </div>)}
+    </div>}
+  </div>;
+}
+
+type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportRow[]; row?: number };
+type Panel =
+  | { kind: 'import'; rows: ImportRow[] }
+  | ({ kind: 'edit' } & Editing)
+  | ({ kind: 'review'; draft: Draft } & Editing)
+  | { kind: 'upload' }
+  | { kind: 'document'; file: Evidence }
+  | { kind: 'fields'; file: Evidence; extraction: Extraction; manual: boolean };
+
+function ProductTable({ offers, edit }: { offers: Offer[]; edit: (offer: Offer, stock: boolean) => void }) {
+  return <table aria-label="Published offers">
+    <thead><tr><th>Product</th><th>Available stock</th><th>Unit price</th><th>Evidence</th><th>Publication</th><th>Actions</th></tr></thead>
+    <tbody>{offers.map(p => <tr key={p.offer_id}>
+      <th scope="row"><strong>{p.product_name}</strong><small>{label(p.profile_id)} v1 · {p.supplier_name}</small></th>
+      <td data-label="Stock"><strong>{stockText(p)}</strong><small>Observed · {stamp(p.observed_at)}</small></td>
+      <td data-label="Unit price">{money(p)}<small>per {p.unit}</small></td>
+      <td data-label="Evidence">{p.evidence_ids.length ? p.evidence_ids.length + ' linked' : 'None'}</td>
+      <td data-label="Publication">
+        <span className="sp-badge">Published</span>
+        <small>{stamp(p.published_at)}</small>
+        {p.expires_at && <small className={Date.parse(p.expires_at) <= Date.now() ? 'sp-warning' : ''}>
+          {Date.parse(p.expires_at) <= Date.now() ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
+      </td>
+      <td><div className="sp-actions"><button onClick={() => edit(p, true)}>Update stock</button>
+        <button className="sp-link" onClick={() => edit(p, false)}><Icon name="edit" />Edit</button></div></td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+function EvidenceTable({ files, open }: { files: Evidence[]; open: (file: Evidence) => void }) {
+  return <table aria-label="Evidence documents">
+    <thead><tr><th>Document</th><th>Applies to</th><th>Reference</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>{files.map(file => <tr key={file.file_id}>
+      <th scope="row"><span className="sp-filename"><Icon name="file" />{file.name}</span></th>
+      <td data-label="Applies to">{label(file.scope)}</td>
+      <td data-label="Reference">{file.reference}</td>
+      <td data-label="Status">{file.status === 'published' ? <span className="sp-badge">Published</span> :
+        <span className="sp-badge sp-pending">Uploaded</span>}</td>
+      <td><button onClick={() => open(file)}>{file.status === 'published' ? 'View details' : 'Review document'}</button></td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+export default function Supplier({ session }: { session: Session }) {
+  if (!session.roles.includes('supplier') || !session.supplier_ids.length)
+    return <div className="sp"><h1>Supplier catalogue</h1><p>Ask a workspace administrator to assign a supplier to your account.</p></div>;
+  return <SupplierWorkspace key={JSON.stringify([session.workspace_id, session.uid, session.supplier_ids])} session={session} />;
+}
+
+function SupplierWorkspace({ session }: { session: Session }) {
+  const [supplierId, select] = useState(session.supplier_ids[0]);
+  return <Catalogue key={supplierId} session={session} supplierId={supplierId} select={select} />;
+}
+
+function Catalogue({ session, supplierId, select }: {
+  session: Session; supplierId: string; select: (id: string) => void;
+}) {
+  const [offers, setOffers] = useState<Offer[]>([]);
+  const [files, setFiles] = useState<Evidence[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refresh, reload] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const [documents, showDocuments] = useState(false);
+  const [query, search] = useState('');
+  const [filter, setFilter] = useState('');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const name = offers[0]?.supplier_name ?? '';
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError('');
+    Promise.all([api<Offer[]>(session, '/catalogue'), api<Evidence[]>(session, '/files')])
+      .then(([products, evidence]) => {
+        if (!active) return;
+        setOffers(products.filter(p => p.supplier_id === supplierId)
+          .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at)));
+        setFiles(evidence.filter(f => f.supplier_id === supplierId));
+      }).catch(err => {
+        if (active) { setLoadError(message(err)); setOffers([]); setFiles([]); }
+      }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session, supplierId, refresh]);
+
+  function switchView(tab: boolean) {
+    showDocuments(tab); search(''); setFilter(''); setNotice('');
+  }
+  function open(next: Panel | null) {
+    setPanel(next); setError(''); setNotice('');
+  }
+  function close() {
+    if (panel && (panel.kind === 'edit' || panel.kind === 'review') && panel.batch)
+      open({ kind: 'import', rows: panel.batch });
+    else open(null);
+  }
+  async function run(task: string, action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(task);
+    setError('');
+    try { await action(); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(''); }
+  }
+  function saveDraft(edit: Editing) {
+    return run('Saving draft…', async () => {
+      const body = productInput(edit.value, supplierId, edit.original);
+      const draft = await api<Draft>(session, '/catalogue', { ...body, offer_id: edit.original?.offer_id });
+      if (draft.supplier_id !== supplierId || (edit.original && draft.offer_id !== edit.original.offer_id))
+        throw Error('Draft does not match the selected offer.');
+      open({ ...edit, kind: 'review', draft });
+    });
+  }
+  function publish({ draft, original, batch, row, value }: Editing & { draft: Draft }) {
+    return run('Publishing offer…', async () => {
+      const result = await api<Offer>(session, '/catalogue/' + encodeURIComponent(draft.offer_id) + '/publish', {
+        draft_id: draft.draft_id, expected_revision: original?.source_revision ?? null,
+      });
+      if (result.supplier_id !== supplierId || result.offer_id !== draft.offer_id) throw Error('Unexpected offer. Refresh to check publication.');
+      setOffers(prev => [result, ...prev.filter(p => p.offer_id !== result.offer_id)]);
+      open(batch ? { kind: 'import', rows: batch.map(r => r.row === row ? { ...r, edit: value, published: true } : r) } : null);
+      switchView(false);
+      setNotice(result.product_name + ' published with ' + stockText(result) + ' available.');
+    });
+  }
+  function recordFile(file: Evidence) {
+    if (file.supplier_id !== supplierId) throw Error('This document is unavailable for the selected supplier.');
+    setFiles(prev => [file, ...prev.filter(f => f.file_id !== file.file_id)]);
+    switchView(true);
+  }
+  function upload(data: FormData) {
+    return run('Uploading document…', async () => {
+      const original = data.get('file');
+      if (!(original instanceof File) || !original.size || original.size > 5 * 1024 * 1024)
+        throw Error('Choose a nonempty document up to 5 MB.');
+      data.set('supplier_id', supplierId);
+      const file = await api<Evidence>(session, '/files', data);
+      recordFile(file);
+      open({ kind: 'document', file });
+    });
+  }
+  function extract(file: Evidence, manual: boolean) {
+    return run(manual ? 'Preparing fields…' : 'Extracting suggested fields…', async () => {
+      const extraction = await api<Extraction>(session, '/extractions', { file_id: file.file_id, profile_version: 1, manual });
+      if (file.file_id !== extraction.file_id || file.source_revision !== extraction.source_revision)
+        throw Error('The document changed. Close this window and refresh before reviewing it.');
+      open({ kind: 'fields', file, extraction, manual });
+    });
+  }
+  function confirmFields(extraction: Extraction, rows: Pair[]) {
+    return run('Publishing evidence…', async () => {
+      const fields = toFields(rows);
+      if (!Object.keys(fields).length) throw Error('Enter at least one field from the original.');
+      const file = await api<Evidence>(session, '/extractions/' + encodeURIComponent(extraction.extraction_id) + '/publish', {
+        expected_revision: extraction.source_revision, fields, reviewed: true,
+      });
+      recordFile(file);
+      open(null);
+      setNotice(file.name + ' published. Edit a product to link this document.');
+    });
+  }
+  function original(file: Evidence) {
+    return run('Downloading original…', () => download(session, file.file_id, file.name));
+  }
+
+
+  function renderPanel(current: Panel): [string, ReactNode] {
+    switch (current.kind) {
+      case 'edit':
+        return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
+          <ProductForm value={current.value} change={value => setPanel({ ...current, value })}
+            stock={!!current.stock} files={files} submit={() => saveDraft(current)} cancel={close} />];
+      case 'review':
+        return ['Review offer', <ReviewProduct {...current} files={files} publish={() => publish(current)}
+          back={() => open({ ...current, kind: 'edit' })} />];
+      case 'import':
+        return ['Import CSV', <ImportList rows={current.rows} load={file => run('Reading CSV…', async () => {
+          if (file.size > 2 * 1024 * 1024) throw Error('Choose a CSV up to 2 MB.');
+          open({ kind: 'import', rows: parseCsv(await file.text(), supplierId, name) });
+        })} open={({ row, edit }) => open({ kind: 'edit', value: edit, row, batch: current.rows })} />];
+      case 'upload':
+        return ['Upload evidence', <UploadForm submit={upload} />];
+      case 'document': {
+        const { file } = current;
+        return [file.status === 'published' ? 'Published evidence' : 'Review document', <>
+          <div className="sp-body">
+            <DocumentInfo file={file} save={() => original(file)} />
+            {file.status === 'published' ? <>
+              <Details fields={file.fields} />
+              <p>Supplier reviewed. Publishing corrections creates a new revision.</p>
+            </> : <p>{session.extraction ? 'Extract suggested fields for review or enter them yourself.' :
+              'Automatic extraction is off. Enter fields from the original document to continue.'}</p>}
+          </div>
+          <div className="sp-footer">
+            <button className={session.extraction ? '' : 'sp-primary'} onClick={() => extract(file, true)}>
+              {file.status === 'published' ? 'Edit fields' : 'Enter manually'}</button>
+            {session.extraction && <button className="sp-primary" onClick={() => extract(file, false)}>Extract fields</button>}
+          </div>
+        </>];
+      }
+      case 'fields':
+        return ['Review evidence', <ReviewEvidence {...current} save={() => original(current.file)}
+          submit={rows => confirmFields(current.extraction, rows)} />];
+    }
+  }
+
+  const term = query.trim().toLowerCase();
+  const visibleOffers = offers.filter(p => (!filter || p.profile_id === filter) &&
+    [p.product_name, p.supplier_name, p.unit, ...Object.values(p.attributes)].some(s => s.toLowerCase().includes(term)));
+  const visibleFiles = files.filter(f => (!filter || f.status === filter) &&
+    [f.name, f.reference, f.scope, ...Object.values(f.fields)].some(s => s.toLowerCase().includes(term)));
+  const total = documents ? files.length : offers.length;
+  const visible = documents ? visibleFiles.length : visibleOffers.length;
+  const [title, content] = panel ? renderPanel(panel) : ['', null];
+  const add = () => open(documents ? { kind: 'upload' } : { kind: 'edit', value: startEdit(name) });
+  const action = documents ? 'Upload evidence' : 'Add product';
+  const ready = !loading && !loadError;
+  return <div className="sp">
+    <div className="sp-top">
+      <div><h1>Supplier catalogue</h1>
+        {session.supplier_ids.length > 1 ? <label className="sp-supplier">Supplier
+          <select value={supplierId} onChange={e => select(e.target.value)}>
+            {session.supplier_ids.map(id => <option key={id} value={id}>{id}</option>)}
+          </select></label> : <p>{name && name + ' · '}Supplier ID {supplierId}</p>}
+      </div>
+      <div className="sp-actions">
+        {!documents && <button disabled={!ready} onClick={() => open({ kind: 'import', rows: [] })}><Icon name="upload" />Import CSV</button>}
+        <button className="sp-primary" disabled={!ready} onClick={add}>
+          <Icon name={documents ? 'upload' : 'add'} />{action}</button>
+      </div>
+    </div>
+    <div className="sp-tabs" role="group" aria-label="Catalogue views">
+      <button aria-pressed={!documents} onClick={() => switchView(false)}>Products {ready && <span>{offers.length}</span>}</button>
+      <button aria-pressed={documents} onClick={() => switchView(true)}>Evidence {ready && <span>{files.length}</span>}</button>
+    </div>
+    {notice && <div role="status" className="sp-notice">{notice}</div>}
+    <div className="sp-card" aria-busy={loading}>
+      <div className="sp-tools">
+        <div className="sp-search"><Icon name="search" />
+          <input type="search" aria-label={documents ? 'Search documents' : 'Search products'}
+            placeholder={documents ? 'Search documents or references' : 'Search products or attributes'}
+            value={query} onChange={e => search(e.target.value)} /></div>
+        <select aria-label={documents ? 'Filter by status' : 'Filter by business profile'} value={filter}
+          onChange={e => setFilter(e.target.value)}>
+          <option value="">{documents ? 'All statuses' : 'All profiles'}</option>
+          {(documents ? ['uploaded', 'published'] : Object.keys(profiles)).map(key =>
+            <option value={key} key={key}>{label(key)}</option>)}
+        </select>
+        <button className="sp-icon" aria-label="Refresh catalogue" title="Refresh catalogue" disabled={loading}
+          onClick={() => { reload(n => n + 1); setNotice(''); }}><Icon name="refresh" /></button>
+      </div>
+      {loading ? <div role="status" className="sp-empty">Loading catalogue…</div> :
+        loadError ? <div role="alert" className="sp-empty"><h3>Catalogue unavailable</h3><p>{loadError}</p>
+          <button onClick={() => reload(n => n + 1)}>Try again</button></div> :
+        !visible ? <div className="sp-empty">
+          <div className="sp-symbol"><Icon name={total ? 'search' : documents ? 'file' : 'box'} /></div>
+          <h3>{total ? 'No matches' : documents ? 'No evidence uploaded' : 'No published products'}</h3>
+          <p>{total ? 'Try a different search or clear the filters.' : documents ?
+            'Upload a certificate, review its fields and publish it to link it to products.' :
+            'Add your first product or import a CSV. Buyers see offers only after you publish them.'}</p>
+          {total ? <button onClick={() => switchView(documents)}>Clear filters</button> :
+            <button onClick={add}><Icon name={documents ? 'upload' : 'add'} />{documents ? 'Upload first document' : 'Add first product'}</button>}
+        </div> : documents ?
+          <EvidenceTable files={visibleFiles} open={file => open({ kind: 'document', file })} /> :
+          <ProductTable offers={visibleOffers} edit={(offer, stock) =>
+            open({ kind: 'edit', value: startEdit(name, offer), original: offer, stock })} />}
+    </div>
+    {panel && <Dialog title={title} busy={busy} error={error} close={close}>{content}</Dialog>}
+  </div>;
+}

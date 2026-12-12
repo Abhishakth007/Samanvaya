@@ -3,6 +3,7 @@
 .tools
 .cache
 .gcp-local
+.local-only
 vendor
 design
 docs
