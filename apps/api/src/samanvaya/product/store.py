@@ -80,13 +80,26 @@ class Store:
                 return Transaction(wid, memory=self.records).put(collection, id, data)
         Transaction(wid).put(collection, id, data)
 
-    def list(self, wid, collection, limit=200):
+    def list(self, wid, collection, limit=None):
         prefix = path(wid, collection) + "/"
+        if limit is not None and limit <= 0:
+            return []
         if local_mode():
             with self.lock:
                 return [deepcopy(v) for k, v in self.records.items()
                         if k.startswith(prefix) and "/" not in k[len(prefix):]][:limit]
-        return [d.to_dict() for d in db().collection(prefix[:-1]).limit(limit).stream()]
+        # A page is a transport boundary, never a limit on eligible records.
+        page_size = min(limit, 200) if limit else 200
+        query = db().collection(prefix[:-1]).order_by("__name__").limit(page_size)
+        rows = []
+        while True:
+            page = list(query.stream())
+            rows.extend(doc.to_dict() for doc in page)
+            if limit and len(rows) >= limit:
+                return rows[:limit]
+            if len(page) < page_size:
+                return rows
+            query = query.start_after(page[-1])
 
     def atomic(self, wid, fn):
         if local_mode():

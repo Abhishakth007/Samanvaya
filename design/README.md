@@ -37,4 +37,10 @@ Use the interactive prototype to explore workflows. Figma supplies editable layo
 
 For a local preview server, run `node design/review-server.cjs` from the repository root, then open `http://127.0.0.1:8765`. The prototype also opens directly from its HTML file.
 
+## Share the design pack
+
+Run `./design/package.ps1` from a Git checkout in PowerShell 7. The script creates `Samanvaya_Design_Pack.zip` at the repository root. It verifies the contents before replacing the previous archive.
+
+Extract the entire archive and open `design/prototype/index.html` or `design/architecture/index.html`. The pack includes the current working copies of tracked design files plus three product references for offline reading. Further links outside the pack and the PDF’s repository links open on GitHub.
+
 ![Interactive buyer workspace](review/buyer-desktop.png)

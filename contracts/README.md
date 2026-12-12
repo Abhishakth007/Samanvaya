@@ -26,6 +26,7 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/
 | `POST /extractions` | `file_id`, `profile_version` | Bounded request that returns a persisted extraction draft; no background job is silently abandoned |
 | `POST /extractions/{id}/publish` | Reviewed fields, expected revision | Supplier-confirmed revision; not an authenticity badge |
 | `POST /requests` | Structured requirement | Request ID and requirement version 1 |
+| `GET /requests/{id}` | Request ID | Current version and fields for the original buyer, including after a lost edit response |
 | `PATCH /requests/{id}` | Changes and expected version | Incremented version; old runs/approvals become stale |
 | `POST /runs` | Request ID, expected requirement version, idempotency key | Persisted run ID in `planned`; this call does not launch work |
 | `POST /runs/{id}/execute` | Run ID already bound to the caller | Await bounded agent execution; persist events while the request is active; duplicate execution returns the existing state |
@@ -37,6 +38,10 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/
 Use JSON error bodies with `error.code`, `error.message`, `error.request_id`. Use 401 for missing/invalid login, 403 for insufficient membership, 404 for an inaccessible individual record, 409 for stale versions, 410 for expired approval, 422 for invalid fields, 429 for limits and 503 for a temporary dependency failure. Do not leak private record names in errors.
 
 The client reads error.message and the HTTP status. The service adds a request identifier to API errors.
+
+Supplier clients can include a stable `idempotency_key` when uploading a file, creating an offer draft or publishing an offer or extraction. Reuse it only for retries of the same operation and content. Review a new draft after a revision conflict.
+
+Search and approval check the same supplier claims. Unit symbols retain prefix case. Required evidence must match a reviewed field such as the document type, standard or certificate ID. Filenames are display metadata. Dates should be ISO calendar dates or timestamps with a time zone. An expired, future-dated, contradictory or incorrectly scoped link disqualifies the offer.
 
 ## Python interfaces
 

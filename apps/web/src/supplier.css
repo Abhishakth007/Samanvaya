@@ -34,7 +34,7 @@
   letter-spacing: normal;
   text-transform: none;
 }
-.sp :is(input,select) { font-weight: 400; }
+.sp :is(input,select,textarea) { font-weight: 400; }
 .sp input { width: 100%; }
 .sp textarea { resize: vertical; width: 100%; }
 .sp :is(button,a,.sp-filename) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; }
@@ -65,6 +65,9 @@
 .sp .sp-notice, .sp .sp-alert { padding: 12px 18px; background: #e3f4eb; color: #005242; }
 .sp > .sp-notice { border-radius: 8px; margin-bottom: 16px; }
 .sp .sp-alert { color: #92320f; background: #ffefe8; }
+.sp .sp-body .sp-alert { border-radius: 8px; font-size: .9rem; }
+.sp .sp-alert ul { margin: 6px 0 0; padding-left: 18px; }
+.sp summary { cursor: pointer; color: var(--teal); font-weight: 600; padding-block: 10px; }
 .sp .sp-card { border: 1px solid var(--line); background: white; border-radius: 14px; overflow: hidden; box-shadow: 0 2px 4px #152b2110; }
 .sp .sp-tools { padding: 16px 20px; }
 .sp .sp-tools .sp-icon { margin-left: auto; }

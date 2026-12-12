@@ -48,6 +48,7 @@
 
 .sv-voice .sv-voice-review {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 8px;
   background: #f6f7f5;
@@ -55,6 +56,13 @@
   border-radius: 10px;
   padding: 12px;
 }
+.sv-voice-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));
+  gap: 12px;
+}
+.sv-voice .sv-original { white-space: pre-wrap; max-height: 9em; overflow: auto; }
+.sv-voice .sv-voice-review [role="alert"] { color: #973829; }
 .sv-voice .sv-voice-review label { display: grid; gap: 6px; font-weight: 600; color: #182b29; }
 .sv-voice .sv-voice-review textarea {
   box-sizing: border-box;

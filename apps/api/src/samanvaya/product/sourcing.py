@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import re
-import unicodedata
 from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, localcontext
@@ -19,6 +18,8 @@ from starlette.concurrency import run_in_threadpool
 
 from ..intelligence.service import AgentServiceImpl
 from .access import budget, context, require_role, personal
+from .evidence_policy import checked_evidence_labels, evidence_label
+from .matching import matches_product, product_terms, units_match
 from .ports import DocumentContent, EventDraft, Offer, RequestContext, Requirement, SourcingProposal
 from .store import store
 
@@ -133,6 +134,13 @@ def create_request(body: RequestInput, ctx: RequestContext = Depends(context)):
     req = dict(body.model_dump(), request_id=rid, requirement_version=1)
     store.put(ctx.workspace_id, "requests", rid, {"uid": ctx.uid, "requirement": req})
     return req
+
+
+@router.get("/requests/{request_id}")
+def current_request(request_id: ID, ctx: RequestContext = Depends(context)):
+    """Recover the buyer's saved version after an interrupted edit."""
+    require_role(ctx, "buyer")
+    return _owned(ctx, store.get(ctx.workspace_id, "requests", request_id))["requirement"]
 
 
 @router.patch("/requests/{request_id}")
@@ -330,24 +338,13 @@ class SourcingGateway:
         await run_in_threadpool(store.atomic, self.ctx.workspace_id, record)
 
 
-def _label(text):
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return " ".join(re.sub(r"[^\w.%\u0300-\u036f\u0900-\u0dff]+|_|(?<!\d)\.|\.(?!\d)", " ", text).split())
-
-
 def _check_terms(req, offer, now):
     """Independently enforce the buyer's constraints on the actual published record."""
-    terms = set(_label(req["product_query"]).split())
-    name = set(_label(offer["product_name"]).split())
-    attrs = offer.get("attributes", {})
-    available = name | set(_label(" ".join(f"{k} {v}" for k, v in attrs.items())).split())
-    filler = set("i we am are would like to buy order purchase please can could you help me us "
-                 "looking for need find show want get some source sourcing with and".split())
-    if not terms.intersection(name) or terms - available - filler:
+    if not matches_product(offer, product_terms(req["product_query"])):
         raise _changed()
     lead = offer.get("lead_days")
     price = offer["price_minor"]
-    if (offer["unit"].strip().casefold() != req["unit"].casefold() or offer["currency"] != req["currency"]
+    if (not units_match(offer["unit"], req["unit"]) or offer["currency"] != req["currency"]
             or type(price) is not int or price < 0
             or type(lead) is not int or not 0 <= lead <= 36500
             or now + timedelta(days=lead) > _end(req["deadline"])
@@ -361,35 +358,6 @@ def _check_terms(req, offer, now):
         if (Decimal(offer["quantity"]) < quantity
                 or req["budget_minor"] is not None and quantity * price > req["budget_minor"]):
             raise _changed()
-
-
-def _labels(file, offer, now):
-    fields = {_label(k): v for k, v in file["fields"].items()}
-    dates = [fields[key] for key in ("expires on", "expires at", "expiry date", "expiry", "valid until")
-             if key in fields]
-    if file.get("expires_at"):
-        dates.append(file["expires_at"])
-    try:
-        if any(_end(value) <= now for value in dates):
-            raise _changed()
-    except (ValueError, TypeError):
-        raise _changed() from None
-
-    attrs = {_label(k): _label(v) for k, v in offer.get("attributes", {}).items()}
-    products = {_label(offer["product_name"]), _label(offer["offer_id"])}
-    products.update(attrs[k] for k in ("sku", "product id", "product code") if k in attrs)
-    batches = {attrs[k] for k in ("batch", "batch id", "batch number", "lot") if k in attrs}
-    ref = _label(file["reference"])
-    if (not ref or file["scope"] not in {"company", "product", "batch"}
-            or file["scope"] == "product" and ref not in products
-            or file["scope"] == "batch" and ref not in batches
-            or "covered product" in fields and _label(fields["covered product"]) not in products
-            or "batch" in fields and _label(fields["batch"]) not in batches):
-        raise _changed()
-    keys = {"type", "document type", "evidence type", "certificate type", "certificate",
-            "certificate id", "standard", "certification", "title"}
-    return {_label(file["name"]), _label(file["name"].rsplit(".", 1)[0]),
-            *(_label(fields[k]) for k in keys & fields.keys())} - {""}
 
 
 def _current_result(read, ctx, run):
@@ -420,8 +388,11 @@ def _current_result(read, ctx, run):
             if "evidence_revisions" in offer and offer["evidence_revisions"].get(fid) != revision:
                 raise _changed()
             versions[fid] = revision
-            labels.update(_labels(file, offer, now))
-        if not all(_label(required) in labels for required in req["required_evidence"]):
+            names = checked_evidence_labels(file, offer, now)
+            if names is None:
+                raise _changed()
+            labels.update(names)
+        if not all(evidence_label(required) in labels for required in req["required_evidence"]):
             raise _changed()
     full = {**result, "offers": offers}
     if versions != result["source_versions"] or _hash(full) != run["proposal_hash"]:

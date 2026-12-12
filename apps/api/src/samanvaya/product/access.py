@@ -5,7 +5,7 @@ import os
 from threading import Lock
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 from .ports import RequestContext
@@ -105,6 +105,7 @@ def me(workspace: str = Query(""), user=Depends(principal)):
 
 
 class Profile(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=2, max_length=64)
 
 
@@ -117,10 +118,8 @@ class Member(BaseModel):
 @router.put("/workspaces/{wid}/profile")
 def rename(wid:str, profile:Profile, ctx=Depends(context)):
     require_role(ctx,"admin")
-    if len(profile.name.strip())<2:
-        raise HTTPException(422,"Choose a workspace name.")
     budget(ctx,"write")
-    store.put(wid,"settings","profile",{"name":profile.name.strip()})
+    store.put(wid,"settings","profile",profile.model_dump())
     return profile
 
 

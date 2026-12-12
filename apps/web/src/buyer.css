@@ -74,6 +74,7 @@
 }
 .buyer-desk .by-form label { display: block; font-size: 14px; font-weight: 600; }
 .buyer-desk .by-form label small { margin-left: 4px; }
+.buyer-desk #by-evidence-help { margin-top: 6px; font-size: 13px; }
 .buyer-desk .by-form :is(input, textarea, select), .buyer-desk .by-filter input {
   display: block;
   width: 100%;
@@ -89,6 +90,8 @@
 }
 .buyer-desk :is(input, textarea)::placeholder { color: #657872; opacity: 1; }
 .buyer-desk .by-form textarea { resize: vertical; min-height: 88px; padding: 12px 14px; font-size: 16px; }
+.buyer-desk .by-transcript { margin-top: 6px; }
+.buyer-desk .by-transcript p { white-space: pre-wrap; max-height: 9em; overflow: auto; }
 .buyer-desk .by-form input[type="date"] { appearance: none; }
 .buyer-desk .by-form :is(input, textarea, select):focus, .buyer-desk .by-filter input:focus {
   border-color: var(--by-accent);
@@ -142,7 +145,7 @@
   box-shadow: 0 0 0 3px white;
 }
 .buyer-desk .by-activity li[data-event="task.planned"]::before { background: white; border: 2px solid #849a93; }
-.buyer-desk .by-activity li[data-event$="failed"]::before { background: #b34a2a; }
+.buyer-desk .by-activity li:is([data-event$="failed"], [data-event="source.changed"], [data-event="approval.invalidated"])::before { background: #b34a2a; }
 .buyer-desk summary { font-size: 14px; color: var(--by-accent); font-weight: 600; padding: 4px 0; }
 .buyer-desk summary:hover { color: #00392e; }
 .buyer-desk summary::marker { color: #68857e; font-size: 12px; }

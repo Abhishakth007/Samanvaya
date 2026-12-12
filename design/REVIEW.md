@@ -12,6 +12,6 @@ Review found and fixed two workflow defects: attaching a document reset its chos
 
 Contract validation passed for 61 example events and 11 malformed-payload rejection cases. Blender checked all 49 timeline frames for stable placement, loop closure, camera margins and geometry budgets. Rendering used the local RTX 5050, with no GCP deployment.
 
-Scope: design prototype and reference assets. The prototype keeps data in memory, publishes the first CSV row, and uses manual entry for user-uploaded certificates. Gemini voice, extraction/OCR, authentication, tenant enforcement, persistence and real supplier integrations remain implementation work. Browser checks cover representative workflows; they are not a full accessibility or production-security audit.
+Scope: design prototype and reference assets. The prototype keeps data in memory, publishes the first CSV row, and uses manual entry for user-uploaded certificates. The prototype simulates these workflows. See the [application overview](../README.md) for implemented capabilities. Browser checks cover representative workflows; they are not a full accessibility or production-security audit.
 
 Run the local review server with `node design/review-server.cjs`. Review scripts require an installed `playwright-core` module and a compatible Chromium executable. Set `PLAYWRIGHT_MODULE` to its resolved module path if it is outside Node's module search path, and set `CHROMIUM_EXECUTABLE` to the installed browser executable. No dependencies or browsers are downloaded by these scripts.

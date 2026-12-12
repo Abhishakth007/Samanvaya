@@ -1,42 +1,13 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, download, type Session } from './api';
 import BotMotion, { useReducedMotion } from './BotMotion';
+import {
+  columns, digest, evidenceChanged, label, localTime, message, money, parseCsv, productInput, profiles, retryIdentity,
+  stamp, startEdit, stockText, submitWrite, toFields,
+  type Draft, type Edit, type Evidence, type Fields, type ImportRow, type Offer, type Pair, type Profile,
+} from './supplierCatalogue';
 import './supplier.css';
 
-type Fields = Record<string, string>;
-const profiles = {
-  general: ['category', 'specification'],
-  textiles: ['composition', 'gsm', 'width', 'batch'],
-  food: ['ingredients', 'allergens', 'shelf_life', 'storage', 'batch'],
-};
-type Profile = keyof typeof profiles;
-type Product = {
-  supplier_id: string;
-  supplier_name: string;
-  product_name: string;
-  profile_id: Profile;
-  quantity: string;
-  unit: string;
-  price_minor: number;
-  currency: string;
-  lead_days: number | null;
-  attributes: Fields;
-  evidence_ids: string[];
-  observed_at: string | null;
-  expires_at: string | null;
-};
-type Offer = Product & { offer_id: string; source_revision: string; published_at: string };
-type Draft = Product & { offer_id: string; draft_id: string };
-type Evidence = {
-  file_id: string;
-  name: string;
-  supplier_id: string;
-  scope: string;
-  reference: string;
-  status: 'uploaded' | 'published';
-  source_revision: string;
-  fields: Fields;
-};
 type Extraction = {
   extraction_id: string;
   file_id: string;
@@ -64,61 +35,6 @@ function Icon({ name }: { name: keyof typeof icons }) {
     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>;
 }
 
-function label(key: string) {
-  return key === 'gsm' ? 'GSM' : key.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-}
-function stamp(value: string | null) {
-  return value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown';
-}
-function localTime(value: string | null) {
-  if (!value) return '';
-  const d = new Date(value);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-}
-function digits(currency: string) {
-  return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
-}
-function priceText(minor: number, currency: string) {
-  const n = digits(currency);
-  const s = String(minor).padStart(n + 1, '0');
-  return n ? s.slice(0, -n) + '.' + s.slice(-n) : s;
-}
-function minorUnits(price: string, currency: string) {
-  if (!/^[A-Z]{3}$/.test(currency)) throw Error('Use a three-letter currency code.');
-  const scale = digits(currency);
-  const [whole, fraction = ''] = price.split('.');
-  const amount = Number(whole + fraction.padEnd(scale, '0'));
-  if (!/^\d+(\.\d+)?$/.test(price) || fraction.length > scale || !Number.isSafeInteger(amount))
-    throw Error('Enter a valid price with up to ' + scale + ' decimal places for ' + currency + '.');
-  return amount;
-}
-function money(p: Product) {
-  return p.currency + ' ' + priceText(p.price_minor, p.currency);
-}
-function stockText(p: Product) {
-  const [whole, fraction] = p.quantity.split('.');
-  const count = BigInt(whole).toLocaleString('en-IN') + (fraction ? '.' + fraction : '');
-  return count + ' ' + (p.unit === 'piece' && !/^0*1(\.0+)?$/.test(p.quantity) ? 'pieces' : p.unit);
-}
-function message(error: unknown) {
-  if (error instanceof Error && 'status' in error && error.status === 409)
-    return 'This record changed. Close this window and refresh the catalogue before reviewing the latest version.';
-  return error instanceof Error ? error.message : 'Could not complete this action. Please try again.';
-}
-
-type Pair = { key: string; value: string; source?: string; custom?: boolean };
-function pairs(fields: Fields): Pair[] {
-  return Object.entries(fields).map(([key, value]) => ({ key, value }));
-}
-function toFields(rows: Pair[]) {
-  const entries = rows.map(({ key, value }) => [key.trim(), value.trim()]).filter(([, value]) => value);
-  if (entries.some(([key]) => !key)) throw Error('Give each value a field name.');
-  if (entries.length > 64 || entries.some(([key, value]) => key.length > 80 || value.length > 1000))
-    throw Error('Use up to 64 fields, with names up to 80 characters and values up to 1,000 characters.');
-  if (new Set(entries.map(([key]) => key.toLowerCase())).size !== entries.length)
-    throw Error('Use a different name for each field.');
-  return Object.fromEntries(entries) as Fields;
-}
 function FieldsEditor({ rows, onChange, extraction }: {
   rows: Pair[]; onChange: (rows: Pair[]) => void; extraction?: Extraction;
 }) {
@@ -194,10 +110,17 @@ function Dialog({ title, children, close, busy, error, stage }: {
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const extracting = stage === 'pending';
-  useEffect(() => {
+  // Close while the dialog is still attached so the browser restores the opener.
+  useLayoutEffect(() => {
     const dialog = ref.current!;
+    const opener = document.activeElement;
+    const fallback = dialog.closest('.sp')?.querySelector<HTMLButtonElement>('.sp-top .sp-primary');
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      else fallback?.focus();
+    };
   }, []);
   useEffect(() => {
     ref.current?.querySelector('.sp-scroll')?.scrollTo(0, 0);
@@ -213,53 +136,6 @@ function Dialog({ title, children, close, busy, error, stage }: {
     </div>
     {(error || (busy && !extracting)) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>{error || busy}</div>}
   </dialog>;
-}
-
-type Edit = {
-  product_name: string;
-  supplier_name: string;
-  profile_id: Profile;
-  quantity: string;
-  unit: string;
-  price: string;
-  currency: string;
-  lead_days: string;
-  observed_at: string;
-  expires_at: string;
-  evidence_ids: string[];
-  rows: Pair[];
-};
-function startEdit(name: string, p?: Offer): Edit {
-  return {
-    supplier_name: p?.supplier_name ?? name, product_name: p?.product_name ?? '', profile_id: p?.profile_id ?? 'general',
-    quantity: p?.quantity ?? '', unit: p?.unit ?? 'piece', price: p ? priceText(p.price_minor, p.currency) : '',
-    currency: p?.currency ?? 'INR', lead_days: p?.lead_days?.toString() ?? '',
-    observed_at: localTime(p?.observed_at ?? null), expires_at: localTime(p?.expires_at ?? null),
-    evidence_ids: p?.evidence_ids ?? [], rows: pairs(p?.attributes ?? {}),
-  };
-}
-function productInput(edit: Edit, supplier_id: string, original?: Offer): Product {
-  const clean = (s: string) => s.trim();
-  const { profile_id, quantity, lead_days, evidence_ids } = edit;
-  const currency = clean(edit.currency).toUpperCase();
-  if (![edit.product_name, edit.supplier_name, edit.unit].every(s => clean(s)))
-    throw Error('Enter a product, supplier name and unit.');
-  if (!Object.hasOwn(profiles, profile_id)) throw Error('Choose general, textiles or food.');
-  if (!/^\d{1,18}(\.\d{1,9})?$/.test(quantity)) throw Error('Enter non-negative stock with up to 18 digits and 9 decimal places.');
-  if (lead_days && (!/^\d+$/.test(lead_days) || Number(lead_days) > 36500))
-    throw Error('Lead time must be a whole number of days from 0 to 36,500.');
-  const date = (s: string, previous?: string | null) =>
-    previous && localTime(previous) === s ? previous : s ? new Date(s).toISOString() : null;
-  const observed_at = date(edit.observed_at, original?.observed_at);
-  const expires_at = date(edit.expires_at, original?.expires_at);
-  if (observed_at && expires_at && Date.parse(expires_at) <= Date.parse(observed_at))
-    throw Error('Expiry must be after the observation time.');
-  return {
-    supplier_id, supplier_name: clean(edit.supplier_name), product_name: clean(edit.product_name),
-    profile_id, quantity, unit: clean(edit.unit), price_minor: minorUnits(clean(edit.price), currency),
-    currency, lead_days: lead_days ? Number(lead_days) : null, observed_at, expires_at,
-    evidence_ids, attributes: toFields(edit.rows),
-  };
 }
 
 function ProductForm({ value, change, files, stock, submit, cancel }: {
@@ -316,11 +192,14 @@ function ProductForm({ value, change, files, stock, submit, cancel }: {
         <div className="sp-section">
           <h3>{label(value.profile_id)} attributes</h3>
           <div className="sp-grid">
-            {keys.map(key => <label key={key}>{label(key)}
-              <input value={standard.find(row => row.key === key)?.value ?? ''}
-                onChange={e => set({ rows: [...value.rows.filter(row => row.key !== key || row.custom),
-                  { key, value: e.target.value }] })} />
-            </label>)}
+            {keys.map(key => {
+              const text = standard.find(row => row.key === key)?.value ?? '';
+              return <label key={key}>{label(key)}
+                <textarea aria-label={label(key)} rows={text.includes('\n') ? 3 : 1} value={text}
+                  onChange={e => set({ rows: [...value.rows.filter(row => row.key !== key || row.custom),
+                    { key, value: e.target.value }] })} />
+              </label>;
+            })}
           </div>
           <FieldsEditor rows={custom} onChange={rows => set({ rows: [...standard, ...rows.map(row => ({ ...row, custom: true }))] })} />
         </div>
@@ -352,6 +231,8 @@ function Details({ fields }: { fields: Fields }) {
 function ReviewProduct({ draft, original, files, back, publish }: {
   draft: Draft; original?: Offer; files: Evidence[]; back: () => void; publish: () => void;
 }) {
+  const changed = draft.evidence_ids.filter(id => original?.evidence_ids.includes(id) &&
+    original.evidence_revisions?.[id] !== draft.evidence_revisions[id]);
   return <>
     <div className="sp-body">
       <div><span className="sp-badge sp-pending">Unpublished draft</span><h3>{draft.product_name}</h3>
@@ -363,9 +244,25 @@ function ReviewProduct({ draft, original, files, back, publish }: {
         'Observed at': stamp(draft.observed_at), 'Expires at': stamp(draft.expires_at),
         Evidence: draft.evidence_ids.map(id => {
           const file = files.find(f => f.file_id === id);
-          return file ? file.name + ' · ' + label(file.scope) + ' · ' + file.reference : id;
+          const title = file ? file.name + ' · ' + label(file.scope) + ' · ' + file.reference : id;
+          const previous = changed.includes(id) ? (original?.evidence_revisions?.[id] ?? 'Unknown') + ' → ' : '';
+          return title + '\nRevision · ' + previous + draft.evidence_revisions[id];
         }).join('\n') || 'None linked',
       }} />
+      {!!changed.length && <div className="sp-alert">Evidence changed. Publishing will link the updated
+        revisions shown above, even if you only edited stock.</div>}
+      {changed.map(id => {
+        const file = files.find(f => f.file_id === id);
+        return file && file.source_revision === draft.evidence_revisions[id] && <details key={id}>
+          <summary>Review updated fields · {file.name}</summary>
+          <Details fields={file.fields} />
+        </details>;
+      })}
+      {!!draft.invalid_evidence_ids?.length && <div className="sp-alert">
+        Check evidence. This offer will be excluded from buyer searches.
+        Review the scope, reference and dates or unlink these documents before publishing.
+        <ul>{draft.invalid_evidence_ids.map(id => <li key={id}>{files.find(file => file.file_id === id)?.name ?? id}</li>)}</ul>
+      </div>}
       {Object.keys(draft.attributes).length > 0 && <Details fields={draft.attributes} />}
       {original && <div><small>Current revision · {original.source_revision}</small>
         <p>Publishing replaces the current offer. Buyers will need to recheck results that used this revision.</p></div>}
@@ -421,6 +318,7 @@ function ReviewEvidence({ file, extraction, manual, save, submit }: {
       <div className="sp-section">
         <h3>{manual ? 'Manual entry' : 'Review document fields'}</h3>
         <p>Check each value against the original. Leave unknown values blank. Publication confirms your review only. It does not verify authenticity.</p>
+        <p>For buyer searches, add a field such as <strong>type</strong> or <strong>standard</strong> if the document states it. Filenames don’t count as evidence.</p>
         <FieldsEditor rows={rows} extraction={extraction} onChange={next => { setRows(next); setReviewed(false); }} />
       </div>
       <label className="sp-check"><input type="checkbox" required checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
@@ -433,55 +331,6 @@ function ReviewEvidence({ file, extraction, manual, save, submit }: {
   </form>;
 }
 
-
-// CSV rows stay local until the supplier opens a row and requests a draft.
-const columns = ['product_name', 'quantity', 'unit', 'price', 'currency', 'supplier_name', 'profile_id', 'lead_days'];
-type ImportRow = { row: number; edit: Edit; issue: string; published?: boolean };
-
-function parseCsv(text: string, supplierId: string, name: string): ImportRow[] {
-  const records: string[][] = [];
-  let record: string[] = [], field = '', quoted = false, closed = false;
-  for (let i = 0; i <= text.length; i++) {
-    const c = text[i] ?? '\n';
-    if (quoted) {
-      if (c !== '"') field += c;
-      else if (text[i + 1] === '"') { field += '"'; i++; }
-      else { quoted = false; closed = true; }
-    } else if (c === ',' || c === '\r' || c === '\n') {
-      record.push(field.trim());
-      field = '';
-      closed = false;
-      if (c !== ',') {
-        if (record.some(Boolean)) records.push(record);
-        record = [];
-      }
-    } else if (c === '"' && !field && !closed) quoted = true;
-    else if (c === '"' || closed) throw Error('Check quotation marks in the CSV.');
-    else field += c;
-  }
-  if (quoted) throw Error('The last quoted value is incomplete.');
-  const keys = records.shift()?.map(k => k.toLowerCase().replace(/\s+/g, '_')) ?? [];
-  if (!records.length || !['product_name', 'quantity', 'price'].every(key => keys.includes(key)))
-    throw Error('Include product_name, quantity and price headers and at least one product.');
-  if (new Set(keys).size !== keys.length || keys.some(k => !columns.includes(k) && !/^attribute\..+/.test(k)))
-    throw Error('Use unique template headers and prefix custom columns with “attribute.”');
-  if (records.length > 500) throw Error('Import up to 500 products at a time.');
-  return records.map((cells, index) => {
-    if (cells.length !== keys.length) throw Error('Check the number of columns in row ' + (index + 2) + '.');
-    const data = Object.fromEntries(keys.map((key, i) => [key, cells[i]]));
-    const profile = data.profile_id?.toLowerCase() || 'general';
-    if (!Object.hasOwn(profiles, profile)) throw Error('Unknown business profile in row ' + (index + 2) + '.');
-    const edit: Edit = {
-      ...startEdit(data.supplier_name || name), product_name: data.product_name, quantity: data.quantity,
-      unit: data.unit || 'piece', price: data.price, currency: data.currency?.toUpperCase() || 'INR',
-      profile_id: profile as Profile, lead_days: data.lead_days ?? '',
-      rows: keys.filter(key => key.startsWith('attribute.')).map(key => ({ key: key.slice(10), value: data[key] })),
-    };
-    let issue = '';
-    try { productInput(edit, supplierId); } catch (error) { issue = message(error); }
-    return { row: index + 2, edit, issue };
-  });
-}
 
 function ImportList({ rows, load, open }: {
   rows: ImportRow[]; load: (file: File) => void; open: (row: ImportRow) => void;
@@ -500,12 +349,13 @@ function ImportList({ rows, load, open }: {
       e.target.value = '';
     }} /></label>
     {!!rows.length && <div>
-      <h3>{rows.filter(row => !row.issue && !row.published).length} ready · {rows.filter(row => row.published).length} published</h3>
+      <h3>{rows.filter(row => !row.issue && !row.published && !row.unconfirmed).length} ready · {rows.filter(row => row.published).length} published</h3>
       <p>Review and publish one row at a time. Closing this window or choosing a new file clears this list.</p>
-      {rows.map(({ row, edit, issue, published }, i) => <div key={row} className="sp-line">
+      {rows.map(({ row, edit, issue, published, unconfirmed }, i) => <div key={row} className="sp-line">
         <div><strong>{row}. {edit.product_name || 'Missing name'}</strong>
           <small>{edit.supplier_name} · {edit.quantity} {edit.unit} · {edit.currency} {edit.price}</small>
-          {issue && !published && <small className="sp-warning">{issue}</small>}</div>
+          {issue && !published && <small className="sp-warning">{issue}</small>}
+          {unconfirmed && !published && <small className="sp-warning">Publication unconfirmed. Review this row to retry safely.</small>}</div>
         {published ? <span className="sp-badge">Published</span> :
           <button onClick={() => open(rows[i])}>{issue ? 'Correct' : 'Review'}</button>}
       </div>)}
@@ -517,24 +367,47 @@ type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportR
 type Panel =
   | { kind: 'import'; rows: ImportRow[] }
   | ({ kind: 'edit' } & Editing)
-  | ({ kind: 'review'; draft: Draft } & Editing)
+  | ({ kind: 'review'; draft: Draft; retry: Awaited<ReturnType<typeof retryIdentity>> } & Editing)
   | { kind: 'upload' }
   | { kind: 'document'; file: Evidence }
   | { kind: 'fields'; file: Evidence; extraction: Extraction; manual: boolean };
 
-function ProductTable({ offers, edit }: { offers: Offer[]; edit: (offer: Offer, stock: boolean) => void }) {
+function ProductTable({ offers, files, edit }: {
+  offers: Offer[]; files: Evidence[]; edit: (offer: Offer, stock: boolean) => void;
+}) {
+  const evidence = new Map(files.map(f => [f.file_id, f]));
+  const [, tick] = useState(0);
+  const now = Date.now();
+  const nextExpiry = offers.reduce((next, p) => {
+    const expires = p.expires_at ? Date.parse(p.expires_at) : 0;
+    return expires > now ? Math.min(next, expires) : next;
+  }, Infinity);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const update = () => tick(value => value + 1);
+    const timer = window.setTimeout(update, Math.min(2_147_483_647, nextExpiry - Date.now()));
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [nextExpiry, now]);
   return <table aria-label="Published offers">
     <thead><tr><th>Product</th><th>Available stock</th><th>Unit price</th><th>Evidence</th><th>Publication</th><th>Actions</th></tr></thead>
     <tbody>{offers.map(p => <tr key={p.offer_id}>
       <th scope="row"><strong>{p.product_name}</strong><small>{label(p.profile_id)} v1 · {p.supplier_name}</small></th>
       <td data-label="Stock"><strong>{stockText(p)}</strong><small>Observed · {stamp(p.observed_at)}</small></td>
       <td data-label="Unit price">{money(p)}<small>per {p.unit}</small></td>
-      <td data-label="Evidence">{p.evidence_ids.length ? p.evidence_ids.length + ' linked' : 'None'}</td>
+      <td data-label="Evidence"><span>{p.evidence_ids.length ? p.evidence_ids.length + ' linked' : 'None'}</span>
+        {evidenceChanged(p, evidence) ?
+          <small className="sp-warning">Evidence changed. Review and republish to restore buyer visibility.</small> :
+          !!p.invalid_evidence_ids?.length && <small className="sp-warning">Check evidence. Edit the links to restore buyer visibility.</small>}
+      </td>
       <td data-label="Publication">
         <span className="sp-badge">Published</span>
         <small>{stamp(p.published_at)}</small>
-        {p.expires_at && <small className={Date.parse(p.expires_at) <= Date.now() ? 'sp-warning' : ''}>
-          {Date.parse(p.expires_at) <= Date.now() ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
+        {p.expires_at && <small className={Date.parse(p.expires_at) <= now ? 'sp-warning' : ''}>
+          {Date.parse(p.expires_at) <= now ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
       </td>
       <td><div className="sp-actions"><button onClick={() => edit(p, true)}>Update stock</button>
         <button className="sp-link" onClick={() => edit(p, false)}><Icon name="edit" />Edit</button></div></td>
@@ -603,6 +476,11 @@ function Catalogue({ session, supplierId, select }: {
   function switchView(tab: boolean) {
     showDocuments(tab); search(''); setFilter(''); setNotice('');
   }
+  function refreshCatalogue() {
+    setLoading(true);
+    setNotice('');
+    reload(n => n + 1);
+  }
   function open(next: Panel | null) {
     setPanel(next); setError(''); setNotice('');
   }
@@ -621,17 +499,29 @@ function Catalogue({ session, supplierId, select }: {
   }
   function saveDraft(edit: Editing) {
     return run('Saving draft…', async () => {
-      const body = productInput(edit.value, supplierId, edit.original);
-      const draft = await api<Draft>(session, '/catalogue', { ...body, offer_id: edit.original?.offer_id });
+      const body = { ...productInput(edit.value, supplierId, edit.original), offer_id: edit.original?.offer_id };
+      const retry = await retryIdentity(session, 'offer', [body, edit.original?.source_revision, edit.row], edit.value.publishKey);
+      const draft = await api<Draft>(session, '/catalogue', { ...body, idempotency_key: retry.draftKey });
       if (draft.supplier_id !== supplierId || (edit.original && draft.offer_id !== edit.original.offer_id))
         throw Error('Draft does not match the selected offer.');
-      open({ ...edit, kind: 'review', draft });
+      if (draft.evidence_ids.some(id => !draft.evidence_revisions?.[id]))
+        throw Error('Missing evidence revisions. Close this window and refresh the catalogue.');
+      // A second reviewer may have corrected the document since this tab loaded.
+      if (evidenceChanged(draft, new Map(files.map(f => [f.file_id, f])))) {
+        const latest = await api<Evidence[]>(session, '/files');
+        setFiles(latest.filter(f => f.supplier_id === supplierId));
+      }
+      open({ ...edit, value: { ...edit.value, publishKey: retry.key }, kind: 'review', draft, retry });
     });
   }
-  function publish({ draft, original, batch, row, value }: Editing & { draft: Draft }) {
+  function publish({ draft, original, batch, row, value, retry }: Extract<Panel, { kind: 'review' }>) {
     return run('Publishing offer…', async () => {
-      const result = await api<Offer>(session, '/catalogue/' + encodeURIComponent(draft.offer_id) + '/publish', {
-        draft_id: draft.draft_id, expected_revision: original?.source_revision ?? null,
+      const result = await submitWrite(retry, () => api<Offer>(session, '/catalogue/' + encodeURIComponent(draft.offer_id) + '/publish', {
+        draft_id: draft.draft_id, expected_revision: original?.source_revision ?? null, idempotency_key: retry.key,
+      }), () => {
+        if (batch) setPanel(prev => prev?.kind === 'review' ? { ...prev,
+          batch: batch.map(r => r.row === row ? { ...r, edit: value, issue: '', unconfirmed: true } : r),
+        } : prev);
       });
       if (result.supplier_id !== supplierId || result.offer_id !== draft.offer_id) throw Error('Unexpected offer. Refresh to check publication.');
       setOffers(prev => [result, ...prev.filter(p => p.offer_id !== result.offer_id)]);
@@ -651,7 +541,10 @@ function Catalogue({ session, supplierId, select }: {
       if (!(original instanceof File) || !original.size || original.size > 5 * 1024 * 1024)
         throw Error('Choose a nonempty document up to 5 MB.');
       data.set('supplier_id', supplierId);
-      const file = await api<Evidence>(session, '/files', data);
+      const retry = await retryIdentity(session, 'upload', [supplierId, data.get('scope'),
+        String(data.get('reference')).trim(), original.name, original.type, await digest(await original.arrayBuffer())]);
+      data.set('idempotency_key', retry.key);
+      const file = await submitWrite(retry, () => api<Evidence>(session, '/files', data));
       recordFile(file);
       open({ kind: 'document', file });
     });
@@ -671,11 +564,14 @@ function Catalogue({ session, supplierId, select }: {
       const fields = toFields(rows);
       if (!Object.keys(fields).length) throw Error('Enter at least one field from the original.');
       const file = await api<Evidence>(session, '/extractions/' + encodeURIComponent(extraction.extraction_id) + '/publish', {
-        expected_revision: extraction.source_revision, fields, reviewed: true,
+        expected_revision: extraction.source_revision, fields, reviewed: true, idempotency_key: extraction.extraction_id,
       });
       recordFile(file);
       open(null);
-      setNotice(file.name + ' published. Edit a product to link this document.');
+      const affected = offers.filter(p => p.evidence_ids.includes(file.file_id)).length;
+      setNotice(file.name + ' published. ' + (affected
+        ? 'Evidence changed on ' + affected + (affected === 1 ? ' product.' : ' products.') + ' Review and republish affected offers in Products.'
+        : 'Edit a product to link this document.'));
     });
   }
   function original(file: Evidence) {
@@ -695,6 +591,7 @@ function Catalogue({ session, supplierId, select }: {
           back={() => open({ ...current, kind: 'edit' })} />];
       case 'import':
         return ['Import CSV', <ImportList rows={current.rows} load={file => run('Reading CSV…', async () => {
+          open({ kind: 'import', rows: [] });
           if (file.size > 2 * 1024 * 1024) throw Error('Choose a CSV up to 2 MB.');
           open({ kind: 'import', rows: parseCsv(await file.text(), supplierId, name) });
         })} open={({ row, edit }) => open({ kind: 'edit', value: edit, row, batch: current.rows })} />];
@@ -766,11 +663,11 @@ function Catalogue({ session, supplierId, select }: {
             <option value={key} key={key}>{label(key)}</option>)}
         </select>
         <button className="sp-icon" aria-label="Refresh catalogue" title="Refresh catalogue" disabled={loading}
-          onClick={() => { reload(n => n + 1); setNotice(''); }}><Icon name="refresh" /></button>
+          onClick={refreshCatalogue}><Icon name="refresh" /></button>
       </div>
       {loading ? <div role="status" className="sp-empty">Loading catalogue…</div> :
         loadError ? <div role="alert" className="sp-empty"><h3>Catalogue unavailable</h3><p>{loadError}</p>
-          <button onClick={() => reload(n => n + 1)}>Try again</button></div> :
+          <button onClick={refreshCatalogue}>Try again</button></div> :
         !visible ? <div className="sp-empty">
           <div className="sp-symbol"><Icon name={total ? 'search' : documents ? 'file' : 'box'} /></div>
           <h3>{total ? 'No matches' : documents ? 'No evidence uploaded' : 'No published products'}</h3>
@@ -781,7 +678,7 @@ function Catalogue({ session, supplierId, select }: {
             <button onClick={add}><Icon name={documents ? 'upload' : 'add'} />{documents ? 'Upload first document' : 'Add first product'}</button>}
         </div> : documents ?
           <EvidenceTable files={visibleFiles} open={file => open({ kind: 'document', file })} /> :
-          <ProductTable offers={visibleOffers} edit={(offer, stock) =>
+          <ProductTable offers={visibleOffers} files={files} edit={(offer, stock) =>
             open({ kind: 'edit', value: startEdit(name, offer), original: offer, stock })} />}
     </div>
     {panel && <Dialog title={title} busy={busy} error={error} close={close} stage={stage}>{content}</Dialog>}

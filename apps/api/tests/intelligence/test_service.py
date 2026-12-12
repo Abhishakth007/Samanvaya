@@ -233,8 +233,11 @@ def test_reject_unusable_or_changed_evidence(change):
 
 
 def test_every_required_label_must_match():
-    gateway = Gateway([offer(evidence_ids=["doc"], attributes={"batch": "B2"})],
-                      {"doc": evidence(scope="batch", reference="B2", name="Inspection.pdf")})
+    doc = evidence(scope="batch", reference="B2", name="Inspection.pdf")
+    gateway = Gateway([offer(evidence_ids=["doc"], attributes={"batch": "B2"})], {"doc": doc})
+    # A filename is not a reviewed certificate type.
+    assert not gateway.run(required_evidence=["inspection", "ISO 9001"])["candidate_offer_ids"]
+    doc["fields"]["document_type"] = "Inspection"
     assert gateway.run(required_evidence=["inspection", "ISO 9001"])["candidate_offer_ids"]
     assert not gateway.run(required_evidence=["ISO 9001", "ISO 900"])["candidate_offer_ids"]
     assert not Gateway([offer()]).run(required_evidence=["Organic"])["candidate_offer_ids"]

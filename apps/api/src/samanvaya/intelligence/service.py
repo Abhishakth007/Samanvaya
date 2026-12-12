@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -13,6 +12,8 @@ from typing import Literal, NotRequired, cast
 from uuid import uuid4
 
 from .adapters.gemini import VertexGemini
+from ..product.evidence_policy import checked_evidence_labels, evidence_label
+from ..product.matching import matches_product, product_terms, units_match
 from ..product.ports import (
     DocumentContent, ExtractionDraft, Offer, RequestContext, Requirement,
     SourcingProposal, ToolGateway,
@@ -122,55 +123,17 @@ def _end(value: str) -> datetime:
     return stamp
 
 
-def _words(text: str) -> list[str]:
-    # Retain decimal points, percentages and Unicode combining marks in product terms.
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"[^\w.%\u0300-\u036f\u0900-\u0dff]+|_|(?<!\d)\.|\.(?!\d)", " ", text).split()
-
-
-def _terms(query: str) -> set[str]:
-    words = _words(query)
-    # Only conversational framing can be dropped. Keep grades, negation and numbers.
-    for phrase in ("please", "can you", "could you", "i am looking for", "i need",
-                   "we need", "looking for", "find me", "find", "source", "show me"):
-        prefix = phrase.split()
-        if words[:len(prefix)] == prefix and len(words) > len(prefix):
-            words = words[len(prefix):]
-    return set(words) - {"with", "and"}
-
-
-def _matches_product(offer: _CatalogueOffer, terms: set[str]) -> bool:
-    name = _words(offer.get("product_name", ""))
-    if terms.isdisjoint(name):
-        return False
-    available = set(name)
-    negatives = {"no", "non", "not", "without"}
-    for key, value in offer.get("attributes", {}).items():
-        words = _words(value)
-        if not words or words[0] in negatives | {"false", "unknown", "unconfirmed"}:
-            continue
-        available.update(_words(key))
-        available.update(words)
-    # A negated product description cannot substantiate a positive request.
-    for left, right in zip(name, name[1:]):
-        if left in negatives - terms and right in terms:
-            return False
-        if left in terms and right == "free" and "free" not in terms:
-            return False
-    return terms <= available
-
-
 _PARTIAL_STOCK = "partial stock"
 
 
-def _reject(offer: _CatalogueOffer, req: Requirement, terms: set[str], now: datetime) -> str | None:
+def _reject(offer: _CatalogueOffer, req: Requirement, terms: list[str], now: datetime) -> str | None:
     """Return the first blocking constraint. Prices are per stated unit."""
     if (offer.get("profile_id") != req["profile_id"]
             or offer.get("profile_version", 1) != req["profile_version"]):
         return "profile"
-    if not _matches_product(offer, terms):
+    if not matches_product(offer, terms):
         return "product"
-    if offer["unit"].casefold() != req["unit"].casefold():
+    if not units_match(offer["unit"], req["unit"]):
         return "unit"
     if offer["currency"] != req["currency"]:
         return "currency"
@@ -217,44 +180,6 @@ def _other_exclusions(blocked: Counter) -> str:
         f"{reason} ({count})" for reason, count in sorted(blocked.items())
         if reason != _PARTIAL_STOCK
     )
-
-
-def _label(value: str) -> str:
-    return " ".join(_words(value))
-
-
-def _evidence_labels(file: dict, offer: _CatalogueOffer, now: datetime) -> set[str]:
-    """Exact labels only. No substring hits in free text, e.g. ISO 900 vs ISO 9001."""
-    fields = {_label(k): v for k, v in file["fields"].items()}
-    attrs = {_label(k): _label(v) for k, v in offer.get("attributes", {}).items()}
-    products = {_label(offer["product_name"]), _label(offer["offer_id"])}
-    products.update(attrs[k] for k in ("sku", "product id", "product code") if k in attrs)
-    batches = {attrs[k] for k in ("batch", "batch id", "batch number", "lot") if k in attrs}
-    scope, reference = file["scope"], _label(file["reference"])
-    if scope == "product" and reference not in products:
-        return set()
-    if scope == "batch" and reference not in batches:
-        return set()
-    if scope not in {"company", "product", "batch"} or not reference:
-        return set()
-    if "covered product" in fields and _label(fields["covered product"]) not in products:
-        return set()
-    if "batch" in fields and _label(fields["batch"]) not in batches:
-        return set()
-    try:
-        if file.get("expires_at") and _end(file["expires_at"]) <= now:
-            return set()
-        for key in ("expires on", "expires at", "expiry date", "expiry", "valid until"):
-            if key in fields and _end(fields[key]) <= now:
-                return set()
-    except (ValueError, TypeError):
-        return set()
-    labels = {file["name"], re.sub(r"\.(pdf|jpe?g|png)$", "", file["name"], flags=re.I)}
-    for key in ("type", "document type", "evidence type", "certificate type", "certificate",
-                "certificate id", "standard", "certification", "title"):
-        if key in fields:
-            labels.add(fields[key])
-    return {_label(value) for value in labels} - {""}
 
 
 _Specialist = Literal["supplier", "evidence", "alternatives"]
@@ -312,9 +237,9 @@ class _Run:
         await self.emit("task.completed", "Report delivered to the manager.")
         self.agent = "manager"
 
-    async def interpret(self) -> set[str]:
+    async def interpret(self) -> list[str]:
         query = self.req["product_query"]
-        terms = _terms(query)
+        terms = product_terms(query)
         vertex = VertexGemini.configured()
         if not vertex:
             return terms
@@ -329,12 +254,8 @@ class _Run:
             )
             # Only a literal span can be used. The model has no authority over
             # quantities, constraints, catalogue records or ranking.
-            filler = {"i", "we", "am", "are", "would", "like", "to", "buy", "order", "purchase",
-                      "please", "can", "you", "could", "help", "me", "us", "looking", "for",
-                      "need", "find", "show", "want", "get", "some", "source", "sourcing"}
-            selected = _terms(phrase) if isinstance(phrase, str) else set()
-            if (not selected or not selected <= terms or not terms - selected <= filler
-                    or phrase.casefold() not in query.casefold()):
+            selected = product_terms(phrase) if isinstance(phrase, str) else []
+            if not selected or selected != terms or phrase.casefold() not in query.casefold():
                 raise ValueError("Unusable product phrase")
         except Exception:
             await self.emit("tool.completed", "Using the original product wording.", **call)
@@ -342,7 +263,7 @@ class _Run:
         await self.emit("tool.completed", "Checked extracted terms against the request.", **call)
         return selected
 
-    async def suppliers(self, terms: set[str], blocked: Counter) -> list[_CatalogueOffer]:
+    async def suppliers(self, terms: list[str], blocked: Counter) -> list[_CatalogueOffer]:
         call = {"tool_name": "search_offers", "call_id": uuid4().hex}
         await self.emit("tool.started", "Searching the published catalogue.", **call)
         rows = cast(list[_CatalogueOffer], await self.gateway.search_offers(self.context, self.req))
@@ -371,7 +292,7 @@ class _Run:
     async def evidence(
         self, matches: list[_CatalogueOffer], blocked: Counter,
     ) -> tuple[list[_CatalogueOffer], dict[str, str]]:
-        required = {_label(item) for item in self.req["required_evidence"]}
+        required = {evidence_label(item) for item in self.req["required_evidence"]}
         files = {}
         ids = sorted({fid for offer in matches for fid in offer["evidence_ids"]})
         # One public tool span for the batch. A shared certificate is read only once.
@@ -404,8 +325,8 @@ class _Run:
                 if ("evidence_revisions" in offer
                         and offer["evidence_revisions"].get(fid) != file["source_revision"]):
                     break
-                names = _evidence_labels(file, offer, now)
-                if not names:
+                names = checked_evidence_labels(file, offer, now)
+                if names is None:
                     break
                 labels.update(names)
             else:

@@ -1,25 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { minorUnits } from './money';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, download, events, type Session } from './api';
 import Voice from './Voice';
+import { amount, budgetInput, evidenceProblem, recoverEdit, type Brief, type Requirement } from './buyerRequest';
 import './buyer.css';
 import SwarmStage from './SwarmStage';
 import { title, type ActivityEvent } from './swarm';
 
-type Requirement = {
-  request_id: string;
-  requirement_version: number;
-  profile_id: string;
-  profile_version: number;
-  product_query: string;
-  quantity: string;
-  unit: string;
-  budget_minor: number | null;
-  currency: string;
-  deadline: string;
-  destination: string;
-  required_evidence: string[];
-};
-type Brief = Omit<Requirement, 'request_id' | 'requirement_version'>;
 type Offer = {
   offer_id: string;
   supplier_id: string;
@@ -38,6 +25,7 @@ type Offer = {
   published_at: string;
   expires_at: string | null;
   evidence_ids: string[];
+  evidence_revisions?: Record<string, string>;
 };
 type Proposal = {
   request_id: string;
@@ -51,7 +39,9 @@ type Proposal = {
 };
 type Snapshot = { offer: Offer; requirement: Requirement };
 type Approval = Snapshot & { approval_id: string; payload_hash: string; expires_at: string };
-type Draft = Snapshot & { draft_id: string; created_at: string; stale: boolean };
+type Draft = Snapshot & {
+  draft_id: string; created_at: string; stale: boolean; source_versions?: Record<string, string>;
+};
 type Evidence = {
   file_id: string;
   name: string;
@@ -82,11 +72,6 @@ function Icon({ name }: { name: keyof typeof paths }) {
   </svg>;
 }
 
-function amount(minor: number, currency: string) {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency', currency, minimumFractionDigits: minor % 100 ? 2 : 0, maximumFractionDigits: 2,
-  }).format(minor / 100);
-}
 function dateTime(value?: string | null) {
   if (!value || !Number.isFinite(Date.parse(value))) return 'Unknown';
   return new Date(value).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
@@ -109,21 +94,33 @@ function Notice({ children }: { children: ReactNode }) {
   return <div role="alert" className="by-notice">{children}</div>;
 }
 
-function RequestForm({ session, previous, saving, onSubmit, onCancel, seed }: {
+function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conflict, keepEdits }: {
   session: Session; previous?: Requirement; saving: boolean; onSubmit: (brief: Brief) => void;
-  onCancel?: () => void; seed?: Offer;
+  onCancel?: () => void; seed?: Offer; conflict: boolean; keepEdits: () => void;
 }) {
   const [query, setQuery] = useState(previous?.product_query ?? '');
+  const [quantity, setQuantity] = useState(previous?.quantity ?? '');
+  const [destination, setDestination] = useState(previous?.destination ?? '');
+  const [deadline, setDeadline] = useState(previous?.deadline ?? '');
+  const [evidence, setEvidence] = useState(previous?.required_evidence.join(', ') ?? '');
+  const [transcript, setTranscript] = useState('');
   const [profile, setProfile] = useState(previous?.profile_id ?? 'general');
   const [unit, setUnit] = useState(previous?.unit ?? 'piece');
   const [currency, setCurrency] = useState(previous?.currency ?? 'INR');
+  const [budget, setBudget] = useState(previous?.budget_minor == null ? '' : budgetInput(previous.budget_minor, previous.currency));
+  const [clearedBudget, setClearedBudget] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (seed) {
       setQuery(seed.product_name);
+      setTranscript('');
       setUnit(seed.unit);
       setProfile(seed.profile_id);
+      if (currency !== seed.currency && budget) {
+        setBudget('');
+        setClearedBudget(true);
+      }
       setCurrency(seed.currency);
       input.current?.focus();
     }
@@ -131,20 +128,26 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed }: {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (conflict) return;
     const values = new FormData(event.currentTarget);
     const read = (key: string) => String(values.get(key) ?? '').trim();
     const quantity = read('quantity');
     const budget = read('budget');
-    const [whole, fraction = ''] = budget.split('.');
-    const minor = budget ? Number(whole + fraction.padEnd(2, '0')) : null;
     if (!query.trim() || !unit.trim() || !read('destination')) {
       return setError('Enter a product, unit and delivery destination.');
     }
+    if (query.trim().length > 500) return setError('Shorten the description to 500 characters or fewer.');
     if (!/^\d+(\.\d+)?$/.test(quantity) || !/[1-9]/.test(quantity)) {
       return setError('Enter a quantity above zero, such as 25 or 1.5.');
     }
-    if (budget && (!/^\d+(\.\d{1,2})?$/.test(budget) || !Number.isSafeInteger(minor) || !minor)) {
-      return setError('Enter a positive budget with up to two decimal places, or leave it blank.');
+    let minor = null;
+    if (budget) {
+      try {
+        minor = minorUnits(budget, currency);
+      } catch {
+        return setError('Enter a positive budget using the decimal places allowed for ' + currency + '.');
+      }
+      if (!minor) return setError('Enter a positive budget or leave it blank.');
     }
     setError('');
     onSubmit({
@@ -165,35 +168,64 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed }: {
         <textarea ref={input} id="by-query" required maxLength={500} rows={3} name="product_query" data-testid="product-query"
           placeholder="Describe a product, like recycled cardboard boxes with reinforced corners"
           value={query} onChange={e => setQuery(e.target.value)} />
-        {!saving && <Voice session={session} onText={(text: string) => setQuery(text)} />}
+        {transcript && <details className="by-transcript">
+          <summary>Original transcript</summary><p>{transcript}</p>
+        </details>}
+        {!saving && <Voice session={session} unit={unit} onApply={(draft, original) => {
+          setTranscript(original);
+          setQuery(draft.product);
+          if (draft.quantity.trim()) setQuantity(draft.quantity.trim());
+          if (draft.unit.trim()) setUnit(draft.unit.trim());
+          if (draft.destination.trim()) setDestination(draft.destination.trim());
+          if (draft.deadline) setDeadline(draft.deadline);
+          setError('');
+          input.current?.focus();
+        }} />}
       </div>
       <div className="by-grid">
         <label>Quantity<input required maxLength={32} inputMode="decimal" name="quantity" placeholder="e.g. 500"
-          defaultValue={previous?.quantity} data-testid="quantity" /></label>
+          value={quantity} onChange={e => setQuantity(e.target.value)} data-testid="quantity" /></label>
         <label>Unit<input required maxLength={40} name="unit" list="by-units" value={unit} onChange={e => setUnit(e.target.value)} /></label>
         <datalist id="by-units">{['piece', 'kg', 'g', 'm', 'litre', 'box', 'roll'].map(u => <option key={u}>{u}</option>)}</datalist>
         <label>Product profile<select name="profile_id" value={profile} onChange={e => setProfile(e.target.value)}>
           <option value="general">General</option><option value="textiles">Textiles</option><option value="food">Food</option>
         </select></label>
-        <label>Deliver to<input required maxLength={300} name="destination" placeholder="City or address" defaultValue={previous?.destination} /></label>
-        <label>Needed by <small>UTC</small><input required type="date" min={today()} name="deadline" defaultValue={previous?.deadline} /></label>
+        <label>Deliver to<input required maxLength={300} name="destination" placeholder="City or address"
+          value={destination} onChange={e => setDestination(e.target.value)} /></label>
+        <label>Needed by <small>UTC</small><input required type="date" min={today()} name="deadline"
+          value={deadline} onChange={e => setDeadline(e.target.value)} /></label>
         <div>
           <label htmlFor="by-budget">Total budget <small>Optional</small></label>
           <div className="by-money">
             <input id="by-budget" name="budget" inputMode="decimal" placeholder="Amount"
-              defaultValue={previous?.budget_minor == null ? '' : (previous.budget_minor / 100).toFixed(2)} />
+              value={budget} onChange={e => { setBudget(e.target.value); setClearedBudget(false); }} />
             <input aria-label="Currency" name="currency" required maxLength={3} pattern="[A-Z]{3}"
               title="Three-letter currency code" value={currency} onChange={e => setCurrency(e.target.value.toUpperCase())} />
           </div>
+          {clearedBudget && <small role="status">Currency changed. Enter a new budget if needed.</small>}
         </div>
       </div>
-      <label>Required evidence <small>Optional</small>
-        <input name="evidence" placeholder="Separate document names with commas" defaultValue={previous?.required_evidence.join(', ')} />
-      </label>
+      <div>
+        <label htmlFor="by-evidence">Required evidence <small>Optional</small></label>
+        <input id="by-evidence" aria-describedby="by-evidence-help" name="evidence" placeholder="e.g. Quality, ISO 9001" value={evidence}
+          onChange={e => setEvidence(e.target.value)} />
+        <p id="by-evidence-help">Each value must match a supplier-reviewed document type, title, standard,
+          certification or certificate ID. Filenames alone don’t qualify. Separate up to 20 values with commas
+          (160 characters each).</p>
+      </div>
       {error && <Notice>{error}</Notice>}
+      {conflict && previous && <Notice>
+        <strong>Another edit was saved as v{previous.requirement_version}.</strong>
+        <RequirementInfo value={previous} />
+        <p>Your edits are still in the form. Compare them before updating the saved request.</p>
+        <div className="by-buttons">
+          <button type="button" className="by-link" onClick={onCancel}>Use saved request</button>
+          <button type="button" className="by-link" onClick={keepEdits}>Keep editing my version</button>
+        </div>
+      </Notice>}
       <div className="by-row by-actions">
         <span>Nothing is sent to suppliers.</span>
-        <button className="by-primary" data-testid="find-offers" disabled={saving}>
+        <button className="by-primary" data-testid="find-offers" disabled={saving || conflict}>
           {saving ? 'Saving…' : previous ? 'Update & search' : 'Find offers'}<Icon name="arrow" />
         </button>
       </div>
@@ -321,7 +353,9 @@ function Team({ log, running, complete, connection, replay, children }: {
   </aside>;
 }
 
-function EvidenceFiles({ session, offer }: { session: Session; offer: Offer }) {
+function EvidenceFiles({ session, offer, versions }: {
+  session: Session; offer: Offer; versions?: Record<string, string>;
+}) {
   const [files, setFiles] = useState<Evidence[]>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -347,7 +381,9 @@ function EvidenceFiles({ session, offer }: { session: Session; offer: Offer }) {
       <p>Current supplier records. Authenticity hasn’t been independently verified.</p>
       {files.map(f => <div key={f.file_id}>
         <button className="by-link" disabled={busy} onClick={() => save(f)}><Icon name="download" />{f.name}</button>
-        <p>{f.scope} · {f.reference} · Revision {f.source_revision}</p>
+        <p>{f.scope} · {f.reference} · Current revision {f.source_revision}</p>
+        {versions?.[f.file_id] && versions[f.file_id] !== f.source_revision &&
+          <p className="by-stale">This file has changed since the offer was recorded.</p>}
         <dl className="by-facts">{Object.entries(f.fields).map(([key, value]) =>
           <div key={key}><dt>{key}</dt><dd>{value || 'Unknown'}</dd></div>)}</dl>
       </div>)}
@@ -359,8 +395,8 @@ function EvidenceFiles({ session, offer }: { session: Session; offer: Offer }) {
   </div>;
 }
 
-function OfferInfo({ session, offer: o, expanded = false, versions }: {
-  session: Session; offer: Offer; expanded?: boolean; versions?: Record<string, string>;
+function OfferInfo({ session, offer: o, expanded = false, versions = o.evidence_revisions, historical }: {
+  session: Session; offer: Offer; expanded?: boolean; versions?: Record<string, string>; historical?: boolean;
 }) {
   return <>
     <div className="by-row by-supplier">
@@ -369,7 +405,7 @@ function OfferInfo({ session, offer: o, expanded = false, versions }: {
     </div>
     <div className="by-terms">
       <span>{quantityLabel(o)} available</span>
-      <span>{o.lead_days == null ? 'Lead time unknown' : o.lead_days + ' days lead time'}</span>
+      <span>{o.lead_days == null ? 'Lead time unknown' : o.lead_days + (o.lead_days === 1 ? ' day' : ' days') + ' lead time'}</span>
       <span>{o.observed_at ? 'Observed ' + dateTime(o.observed_at) : 'Observation date unknown'}</span>
     </div>
     <details className="by-source" open={expanded}>
@@ -383,10 +419,12 @@ function OfferInfo({ session, offer: o, expanded = false, versions }: {
         <dt>Published</dt><dd>{dateTime(o.published_at)}</dd>
         <dt>Expires</dt><dd>{dateTime(o.expires_at)}</dd>
         {o.evidence_ids.map(id => <div key={id}>
-          <dt>Evidence ID</dt><dd>{id}{versions?.[id] && ' · Revision ' + versions[id]}</dd>
+          <dt>Evidence ID</dt><dd>{id}</dd>
+          <dt>{historical ? 'Approved revision' : 'Evidence revision'}</dt>
+          <dd>{versions?.[id] ?? 'Unavailable'}</dd>
         </div>)}
       </dl>
-      {!!o.evidence_ids.length && <EvidenceFiles session={session} offer={o} />}
+      {!!o.evidence_ids.length && <EvidenceFiles session={session} offer={o} versions={versions} />}
     </details>
   </>;
 }
@@ -405,7 +443,7 @@ function Modal({ title, close, locked, children }: {
   title: string; close: () => void; locked?: boolean; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
@@ -447,7 +485,7 @@ function Drafts({ session, close, created }: { session: Session; close: () => vo
         <p>Draft ID · {d.draft_id}</p>
         <h3>Request v{d.requirement.requirement_version}</h3>
         <RequirementInfo value={d.requirement} />
-        <OfferInfo session={session} offer={d.offer} expanded />
+        <OfferInfo session={session} offer={d.offer} versions={d.source_versions} historical expanded />
       </details>)}
     </div>
   </Modal>;
@@ -521,6 +559,7 @@ function Review({ session, approval, proposal, invalid, invalidate, close, creat
 function Desk({ session }: { session: Session }) {
   const [requirement, setRequirement] = useState<Requirement>();
   const [editing, setEditing] = useState(true);
+  const [conflict, setConflict] = useState(false);
   const [seed, setSeed] = useState<Offer>();
   const [phase, setPhase] = useState<'idle' | 'saving' | 'running'>('idle');
   const [log, setLog] = useState<ActivityEvent[]>([]);
@@ -539,9 +578,19 @@ function Desk({ session }: { session: Session }) {
   const plannedKey = useRef<string | null>(null);
   const summary = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const draftsButton = useRef<HTMLButtonElement>(null);
   const running = phase === 'running';
   const locked = phase !== 'idle' || !!reviewing;
   const stale = invalid || log.some(e => e.type === 'source.changed' || e.type === 'approval.invalidated');
+
+  useLayoutEffect(() => {
+    if (approval || drafts || !opener.current) return;
+    const button = opener.current;
+    opener.current = null;
+    if (button.isConnected && !button.disabled) button.focus();
+    else (summary.current ?? draftsButton.current)?.focus();
+  }, [approval, drafts]);
 
   useEffect(() => {
     mounted.current = true;
@@ -564,7 +613,17 @@ function Desk({ session }: { session: Session }) {
     const stream = new AbortController();
     controller.current = stream;
     setConnection('');
-    followRun(session, id, req.requirement_version, stream.signal, setLog, setConnection);
+    followRun(session, id, req.requirement_version, stream.signal, next => {
+      // Keep already-visible rows while replay catches up after a conflict.
+      setLog(previous => previous[0]?.run_id === id && previous.length >= next.length ? previous : next);
+    }, setConnection);
+  }
+
+  function invalidate() {
+    setInvalid(true);
+    // A closed stream ends at run.completed. A subsequent failed review can
+    // append a new event to the same run without executing another search.
+    if (mounted.current && run && requirement) watch(run, requirement);
   }
 
   function resetResults() {
@@ -578,6 +637,26 @@ function Desk({ session }: { session: Session }) {
     setError('');
   }
 
+  async function update(previous: Requirement, brief: Brief) {
+    const path = '/requests/' + previous.request_id;
+    try {
+      return await api<Requirement>(session, path,
+        { ...brief, expected_version: previous.requirement_version }, 'PATCH');
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status && status !== 409 && status < 500) throw error;
+      if (!mounted.current) return;
+      setInvalid(true);
+      const result = await recoverEdit(previous, brief, () => api<Requirement>(session, path));
+      if (result.state === 'unchanged') throw error;
+      if (result.state === 'saved') return result.current;
+      resetResults();
+      plannedKey.current = null;
+      setRequirement(result.current);
+      setConflict(true);
+    }
+  }
+
   async function search(brief?: Brief) {
     if (locked) return;
     let req = requirement;
@@ -586,10 +665,9 @@ function Desk({ session }: { session: Session }) {
       if (brief) {
         setPhase('saving');
         req = requirement
-          ? await api<Requirement>(session, '/requests/' + requirement.request_id,
-              { ...brief, expected_version: requirement.requirement_version }, 'PATCH')
+          ? await update(requirement, brief)
           : await api<Requirement>(session, '/requests', brief);
-        if (!mounted.current) return;
+        if (!req || !mounted.current) return;
         setRequirement(req);
         plannedKey.current = null;
         setEditing(false);
@@ -614,14 +692,16 @@ function Desk({ session }: { session: Session }) {
       }
       setProposal(result);
     } catch (e) {
-      if ((e as { status?: number }).status === 409) setInvalid(true);
-      setError(problem(e));
+      const status = (e as { status?: number }).status;
+      if (status === 409) setInvalid(true);
+      const evidence = status === 422 && brief ? evidenceProblem(brief.required_evidence) : undefined;
+      setError(evidence ?? problem(e));
     } finally {
       setPhase('idle');
     }
   }
 
-  async function review(offer: Offer) {
+  async function review(offer: Offer, button: HTMLButtonElement) {
     if (!proposal || stale || locked) return;
     setReviewing(offer.offer_id);
     setError('');
@@ -634,9 +714,10 @@ function Desk({ session }: { session: Session }) {
           result.offer.offer_id !== offer.offer_id || result.offer.source_revision !== offer.source_revision) {
         return setInvalid(true);
       }
+      opener.current = button;
       setApproval(result);
     } catch (e) {
-      if ((e as { status?: number }).status === 409) setInvalid(true);
+      if ((e as { status?: number }).status === 409) invalidate();
       else setError(problem(e));
     } finally { setReviewing(''); }
   }
@@ -646,7 +727,13 @@ function Desk({ session }: { session: Session }) {
     setRequirement(undefined);
     plannedKey.current = null;
     setEditing(true);
+    setConflict(false);
     setSeed(undefined);
+  }
+
+  function openDrafts(button: HTMLButtonElement) {
+    opener.current = button;
+    setDrafts(true);
   }
 
   return <div className="buyer-desk">
@@ -654,15 +741,16 @@ function Desk({ session }: { session: Session }) {
       <h1>Sourcing desk</h1>
       <div className="by-buttons">
         {requirement && <button className="by-link" disabled={locked} onClick={startOver}><Icon name="plus" />New request</button>}
-        <button className="by-secondary" data-testid="open-drafts" disabled={!!reviewing}
-          onClick={() => setDrafts(true)}><Icon name="drafts" />Saved drafts</button>
+        <button ref={draftsButton} className="by-secondary" data-testid="open-drafts" disabled={!!reviewing}
+          onClick={e => openDrafts(e.currentTarget)}><Icon name="drafts" />Saved drafts</button>
       </div>
     </div>
     <div ref={layout} className={'by-layout' + (!editing ? ' by-running' : '')}>
       <div className="by-main">
         {editing ? <RequestForm key={requirement?.request_id ?? 'new'} session={session} previous={requirement}
           seed={seed} saving={phase === 'saving'} onSubmit={search}
-          onCancel={requirement ? () => { setEditing(false); setError(''); } : undefined} />
+          conflict={conflict} keepEdits={() => setConflict(false)}
+          onCancel={requirement ? () => { setEditing(false); setError(''); setSeed(undefined); setConflict(false); } : undefined} />
         : requirement && <div className="by-panel by-summary" ref={summary} tabIndex={-1}>
           <div className="by-row">
             <h2>Request <small>v{requirement.requirement_version}</small></h2>
@@ -681,12 +769,13 @@ function Desk({ session }: { session: Session }) {
           <h2>{proposal.offers.length ? 'Offers (' + proposal.offers.length + ')' : 'No matching offers'}</h2>
           <p>{proposal.public_summary}</p>
           {proposal.offers.length ? <Unresolved fields={proposal.unresolved_fields} />
-            : <p>Edit your request to try another specification, unit or deadline.</p>}
+            : <p>Edit your request to try another specification, unit or deadline.
+              {!!requirement?.required_evidence.length && ' Check that each evidence value matches a reviewed field on a current, linked document.'}</p>}
           {proposal.offers.map(o => <div className="by-panel by-offer" key={o.offer_id} data-testid="offer">
             <OfferInfo session={session} offer={o} versions={proposal.source_versions} />
-            {saved[o.offer_id] ? <button className="by-link" onClick={() => setDrafts(true)}>
+            {saved[o.offer_id] ? <button className="by-link" onClick={e => openDrafts(e.currentTarget)}>
               <Icon name="check" />Draft saved · View drafts</button>
-              : <button className="by-secondary" data-testid="review-offer" onClick={() => review(o)}
+              : <button className="by-secondary" data-testid="review-offer" onClick={e => review(o, e.currentTarget)}
                 disabled={locked || stale || !proposal.candidate_offer_ids.includes(o.offer_id)}>
                 {reviewing === o.offer_id ? 'Preparing review…' : 'Review offer'}<Icon name="arrow" />
               </button>}
@@ -699,7 +788,7 @@ function Desk({ session }: { session: Session }) {
       </Team>
     </div>
     {approval && proposal && <Review session={session} approval={approval} proposal={proposal}
-      invalid={stale} invalidate={() => setInvalid(true)} close={() => setApproval(undefined)}
+      invalid={stale} invalidate={invalidate} close={() => setApproval(undefined)}
       created={draft => {
         setApproval(undefined);
         setSaved(prev => ({ ...prev, [draft.offer.offer_id]: draft }));

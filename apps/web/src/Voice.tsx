@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { token, type Session } from './api';
+import { speechDraft, type SpeechDraft } from './buyerSpeech';
 import './voice.css';
 
-type Props = { session: Session; onText: (text: string) => void };
+type Props = { session: Session; unit: string; onApply: (draft: SpeechDraft, original: string) => void };
 type Phase = 'idle' | 'starting' | 'listening' | 'finishing';
 type Recognition = {
   continuous: boolean;
@@ -199,13 +200,13 @@ function record(
   return { stop, dispose, cancel: () => finish() };
 }
 
-export default function Voice({ session, onText }: Props) {
+export default function Voice(props: Props) {
+  const { session } = props;
   if (!session.roles.includes('buyer')) return null;
-  return <Dictation key={JSON.stringify([session.uid, session.workspace_id, session.voice])}
-    session={session} onText={onText} />;
+  return <Dictation key={JSON.stringify([session.uid, session.workspace_id, session.voice])} {...props} />;
 }
 
-function Dictation({ session, onText }: Props) {
+function Dictation({ session, unit, onApply }: Props) {
   const active = useRef<ReturnType<typeof record> | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [text, setText] = useState<string | null>(null);
@@ -272,17 +273,58 @@ function Dictation({ session, onText }: Props) {
       <button type="button" onClick={() => begin(Browser)}>Use browser dictation</button>
       <span>Your browser may send audio to its speech service.</span>
     </div>}
-    {(reviewing || phase === 'listening' || phase === 'finishing') && <div className="sv-voice-review">
+    {!idle && phase !== 'starting' && <div className="sv-voice-review">
       <label>Voice transcript
-        <textarea rows={3} readOnly={!idle} value={text ?? ''} onChange={e => setText(e.target.value)}
+        <textarea rows={3} readOnly value={text ?? ''}
           placeholder="Your words will appear here…" />
       </label>
-      {idle && reviewing && <div className="sv-voice-row">
-        <button type="button" className="sv-voice-use" disabled={!text.trim()}
-          onClick={() => { onText(text.trim()); discard(); }}>Use as description</button>
-        <button type="button" onClick={discard}>Discard</button>
-        <span>This replaces the description above.</span>
-      </div>}
     </div>}
+    {idle && reviewing && <SpeechReview original={text} unit={unit} onApply={onApply} discard={discard} />}
+  </div>;
+}
+
+function SpeechReview({ original, unit, onApply, discard }: {
+  original: string; unit: string; onApply: Props['onApply']; discard: () => void;
+}) {
+  const [suggestion] = useState(() => speechDraft(original));
+  const [draft, setDraft] = useState(suggestion);
+  const structured = suggestion.product !== original || !!suggestion.quantity;
+  const field = (key: keyof SpeechDraft) => ({
+    value: draft[key],
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setDraft({ ...draft, [key]: event.target.value }),
+  });
+  const tooLong = draft.product.trim().length > 500;
+  const badQuantity = draft.quantity && (!/^\d+(\.\d+)?$/.test(draft.quantity) ||
+    !/[1-9]/.test(draft.quantity) || draft.quantity.length > 32);
+  return <div className="sv-voice-review" onKeyDown={e => {
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault();
+  }}>
+    {(structured || draft.product !== original) && <div>
+      <strong>Original transcript</strong>
+      <p className="sv-original">{original}</p>
+    </div>}
+    {structured && <p>Check the suggested fields against your words. Blank fields keep the values on your request.</p>}
+    <label>{structured ? 'Suggested product and specifications' : 'Voice transcript'}
+      <textarea rows={2} {...field('product')} />
+    </label>
+    {structured && <div className="sv-voice-fields">
+      <label>Suggested quantity<input inputMode="decimal" maxLength={32} {...field('quantity')} /></label>
+      <label>Suggested unit<input maxLength={40} placeholder={unit ? 'Keep ' + unit : 'Enter unit'} {...field('unit')} /></label>
+      <label>Suggested destination<input maxLength={300} {...field('destination')} /></label>
+      <label>Suggested deadline (UTC)<input type="date" {...field('deadline')} /></label>
+    </div>}
+    {tooLong && <span role="alert">Shorten the description to 500 characters or fewer.</span>}
+    {badQuantity && <span role="alert">Check the quantity or leave it blank.</span>}
+    {draft.destination.length > 300 && <span role="alert">Shorten the destination to 300 characters or fewer.</span>}
+    <div className="sv-voice-row">
+      <button type="button" className="sv-voice-use"
+        disabled={!draft.product.trim() || !!badQuantity || draft.destination.length > 300 || (structured && tooLong)}
+        onClick={() => { onApply({ ...draft, product: draft.product.trim() }, original); discard(); }}>
+        {structured ? 'Apply reviewed fields' : 'Use as description'}
+      </button>
+      <button type="button" onClick={discard}>Discard</button>
+      {!structured && <span>This replaces the description above.</span>}
+    </div>
   </div>;
 }

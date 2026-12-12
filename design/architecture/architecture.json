@@ -16,7 +16,7 @@
               "google": "Cloud Run serves our browser app",
               "detail": "Forms, file uploads and reviewed imports are entry routes. A business profile defines the right fields and units. The supplier owns the publication decision.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "The application checks it",
@@ -25,7 +25,7 @@
               "google": "Our code runs on Cloud Run; Firebase Auth identifies the user",
               "detail": "Identity comes from a verified token. Our backend loads workspace membership and supplier permissions before accepting an operation.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Facts and files are kept",
@@ -34,7 +34,7 @@
               "google": "Firestore + private Cloud Storage",
               "detail": "Published facts have versions. Original files stay private. File metadata links each original to its owner and the facts it supports.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -49,25 +49,25 @@
               "google": "Cloud Run serves the UI; Gemini Live handles voice",
               "detail": "Buyer and supplier have different authorized areas of the same app. Voice goes through an authenticated backend connection. The buyer checks the interpreted requirement.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Manager assigns helpers",
               "plain": "“Check suppliers. Check evidence. Find an alternative if needed.”",
               "backend": "Agent orchestration + tool gateway",
-              "google": "ADK in Cloud Run + Gemini on Vertex AI",
+              "google": "Python on Cloud Run + optional Gemini interpretation",
               "detail": "The manager and specialists are logical jobs in one backend process. Our gateway restricts their data access. They read the published supplier facts above.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "A sourced proposal appears",
               "plain": "Show suitable choices, the evidence and what is still unknown.",
               "backend": "Validation + recommendation response",
               "google": "Python on Cloud Run; snapshots in Firestore",
-              "detail": "Ordinary code checks quantities and costs. Gemini helps interpret and explain. The UI displays actual task events and source versions. A proposal is not an order.",
+              "detail": "Ordinary code checks quantities and costs. The Google Gen AI SDK can help identify a product phrase. The UI displays actual task events and source versions. A proposal is not an order.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -82,7 +82,7 @@
               "google": "Our React UI, served by Cloud Run",
               "detail": "Show the action and unresolved terms before the buyer clicks. A spoken yes, an animation or a model answer cannot replace this approval.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Check that nothing changed",
@@ -91,7 +91,7 @@
               "google": "Firestore transaction + our Cloud Run rules",
               "detail": "The backend rechecks the current requirement, supplier revisions, approval expiry and retry key together. An outdated approval cannot create a draft.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Save one quotation-request draft",
@@ -100,14 +100,14 @@
               "google": "Firestore",
               "detail": "RFQ means request for quotation. Repeating the same approved request returns the same saved draft. Sending, reserving or purchasing is outside this first version.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
         }
       ],
       "remember": "One web app, one application service, several managed Google services. The next chapters open each box.",
-      "note": "Architecture target, not a live-system report. The UI/API skeleton and deployment pipeline exist; authentication and business workflows shown here still need implementation."
+      "note": "Implemented stages describe the repository. Deployment settings determine which services are enabled. Optional connectors are design studies."
     },
     {
       "key": "entry",
@@ -121,20 +121,20 @@
             {
               "title": "Open buyer or supplier area",
               "plain": "Different doors in the same building.",
-              "backend": "UI routes · /buyer, /supplier, /admin; React runs in browser",
+              "backend": "UI routes · /buyer, /supplier, /account; React runs in browser",
               "google": "React files served by Cloud Run",
               "detail": "The browser runs React. Cloud Run delivers its files and also hosts the API. Changing a URL does not change a person’s permission.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Sign in",
               "plain": "Receive a signed proof of identity.",
               "backend": "Authentication · ID token",
-              "google": "Firebase Authentication",
+              "google": "Identity Platform via Firebase Authentication",
               "detail": "The browser signs in using the configured provider. It sends a Firebase ID token with API requests; the server verifies it.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "The backend receives the request and verifies the token ↓"
@@ -149,7 +149,7 @@
               "google": "Custom FastAPI code on Cloud Run + Firestore memberships",
               "detail": "A workspace is one business’s data area. The server loads trusted roles and allowed supplier IDs. It never trusts a role or workspace permission invented by the browser or model.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Allow the correct operation",
@@ -158,13 +158,13 @@
               "google": "Our Cloud Run code; workload access governed by IAM",
               "detail": "Apply checks to every record, file, event stream and agent tool. Firebase proves identity; our code enforces business permissions. The Cloud Run IAM access gate is a separate deployment setting.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
         }
       ],
-      "remember": "The planned public demo needs working app login and permissions. The current private Cloud Run service also requires an authorized Cloud Run caller."
+      "remember": "The app checks sign-in and permissions. A private Cloud Run deployment also requires an authorized caller."
     },
     {
       "key": "supplier",
@@ -182,23 +182,23 @@
               "google": "Our React/FastAPI code on Cloud Run",
               "detail": "A versioned business profile defines required fields. Bags might need material and pieces; food might need allergens and kilograms. Begin with fixed profile files; a visual profile editor can come later.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Attach a certificate",
               "plain": "Choose the company, product or batch that the file describes.",
               "backend": "Private multipart upload + evidence scope",
               "google": "Cloud Storage for bytes; Firestore for metadata",
-              "detail": "The backend checks ownership, file content and configured limits. Planned demo caps: 5 MB and five PDF pages. Uploading does not start extraction automatically.",
+              "detail": "The backend checks ownership, file content and configured limits. Uploading does not start extraction automatically.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Import a connected catalogue",
               "plain": "Read a supplier-selected spreadsheet.",
               "backend": "MCP import adapter · reviewed draft",
-              "google": "Google Sheets MCP + ADK client; integration code on Cloud Run",
-              "detail": "An optional extension after the core flow works. Verify account access and compatibility first. Imported rows are drafts until reviewed; no silent replacement of published facts.",
+              "google": "Possible Google Sheets MCP connector",
+              "detail": "This optional extension is outside the current release. Verify account access and compatibility first. Imported rows are drafts until reviewed; no silent replacement of published facts.",
               "kind": "optional",
               "status": "Optional"
             }
@@ -215,7 +215,7 @@
               "google": "Custom Cloud Run tool + Gemini document understanding on Vertex AI",
               "detail": "This dedicated operation reads the allowed file through the gateway. Normal sourcing never wakes the document helper. It returns proposed fields, page references and uncertainty.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Review the suggested fields",
@@ -224,7 +224,7 @@
               "google": "Our UI/API + Firestore draft records",
               "detail": "The supplier can correct fields or enter them manually. The original stays attached. Reading text from a certificate does not prove that the certificate is genuine.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "Manual form entry and reviewed imports join here too ↓"
@@ -239,7 +239,7 @@
               "google": "Firestore transaction",
               "detail": "Keep who supplied it, who reviewed it, when it was observed/published, expiry if supplied, the profile version and evidence references. Later edits create a new revision.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -254,16 +254,16 @@
       "story": "The buyer says, “I need five thousand bags.” Samanvaya listens and writes a small requirement card. The buyer can correct it before the team starts searching.",
       "groups": [
         {
-          "label": "Voice route — a two-way conversation",
+          "label": "Voice route — optional dictation",
           "nodes": [
             {
               "title": "Capture microphone audio",
               "plain": "The browser listens only while the microphone is on.",
-              "backend": "Audio relay; capture/playback run in browser AudioWorklet",
-              "google": "Browser code we build/reuse; UI served by Cloud Run",
-              "detail": "Reuse reviewed audio plumbing from Google’s sample. Start/stop controls, permission states and playback cleanup are still application work.",
+              "backend": "Browser capture + audio relay",
+              "google": "Browser microphone + Cloud Run UI",
+              "detail": "The buyer starts and stops dictation. Typed input remains available when the microphone is unavailable.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Configurable"
             },
             {
               "title": "Open an authorized voice connection",
@@ -272,16 +272,16 @@
               "google": "FastAPI WebSocket on Cloud Run",
               "detail": "Allowlisted Origin and first-message token verification come before connecting to Gemini. Bound audio buffers, session time and reconnect attempts. Credentials never go in the URL.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Configurable"
             },
             {
-              "title": "Listen and speak naturally",
-              "plain": "Understand speech and produce a spoken response.",
+              "title": "Transcribe the request",
+              "plain": "Return editable text from speech.",
               "backend": "Realtime multimodal model session",
               "google": "Gemini Live API on Vertex AI",
-              "detail": "Gemini supplies the audio model. Configure transcripts and test language switching and interruption. Supported models and locations must be tested in the project; do not promise perfect noise removal.",
+              "detail": "Gemini Live provides dictation when configured. The buyer checks the transcript and completes the form before starting a search.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Configurable"
             }
           ],
           "arrow": ""
@@ -294,30 +294,30 @@
               "plain": "Product: cotton bags · quantity: 5,000 pieces · destination and date.",
               "backend": "Structured input + human confirmation",
               "google": "Our UI/API on Cloud Run",
-              "detail": "Typed input can fill this same card. The app asks for missing units or dates instead of guessing. Voice corrections update the card; speech alone cannot approve a purchase or draft.",
+              "detail": "Typed input can fill this same card. The buyer checks the product, units, quantity and destination. Speech alone cannot approve a purchase or draft.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Save the request and start a run",
               "plain": "Give this exact request a version number.",
               "backend": "Versioned requirement + persisted run",
               "google": "Firestore + Cloud Run execution",
-              "detail": "Save the requirement, create a planned run, open its progress stream, then execute. Text work is awaited in the active request with a proposed 60-second limit. Changes supersede old runs.",
+              "detail": "Save the requirement, create a planned run, open its progress stream, then execute. Text work is awaited in the active request with a 60-second limit. Changes supersede old runs.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
         }
       ],
-      "remember": "The browser, voice session and text request all use the same permissions, supplier data and approval rules. The planned voice demo lasts about three minutes, with a five-minute application cap."
+      "remember": "The browser, voice session and text request all use the same permissions, supplier data and approval rules. Voice sessions have a two-minute limit."
     },
     {
       "key": "agents",
       "short": "Meet the helper team",
       "title": "One manager coordinates a few specific jobs.",
-      "story": "Think of a helpful teacher assigning work. One helper finds suppliers. Another reads evidence. If there is a shortage, a third checks alternatives. Each reports facts back to the manager.",
+      "story": "Think of a helpful teacher assigning work. One helper finds suppliers. Another reads evidence. A third ranks eligible options. Each reports facts back to the manager.",
       "groups": [
         {
           "label": "The manager receives a checked request",
@@ -326,10 +326,10 @@
               "title": "Manager assigns small jobs",
               "plain": "“Find enough bags and show the supporting evidence.”",
               "backend": "Orchestrator · AgentService.run_sourcing",
-              "google": "Google ADK library inside Cloud Run + Gemini on Vertex AI",
-              "detail": "ADK is a library, not another server to create. Samanvaya supplies the roles, tool permissions and task limits. Multiple jobs do not require multiple deployed machines.",
+              "google": "Python on Cloud Run + Google Gen AI SDK",
+              "detail": "Python coordinates the supplier, evidence and alternatives tasks. The Google Gen AI SDK handles bounded model calls when configured. ADK is an optional extension.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "Assign tasks to the relevant specialists ↓"
@@ -341,28 +341,28 @@
               "title": "Supplier helper",
               "plain": "Find published offers that could fit.",
               "backend": "Catalogue search task",
-              "google": "Our ADK task on Cloud Run; Firestore through the gateway",
+              "google": "Python on Cloud Run + authorized Firestore reads",
               "detail": "Reads permitted, published supplier facts and returns offer IDs, source versions, quantities and unknowns. It does not discover stock by searching the public web.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Evidence helper",
               "plain": "Check what the attached evidence actually covers.",
               "backend": "Evidence evaluation task",
-              "google": "Our ADK task + Gemini when needed; authorized storage reads",
-              "detail": "Checks scope, dates, missing fields and cited pages. Supplier-confirmed evidence is not independent certification. It cannot see another workspace’s documents.",
+              "google": "Python on Cloud Run + reviewed evidence in Firestore",
+              "detail": "Checks linked evidence against the request. Supplier-confirmed evidence is not independent certification. It cannot see another workspace’s documents.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Alternatives helper",
-              "plain": "If the first supplier cannot meet the need, check another option.",
-              "backend": "Conditional alternative-search task",
-              "google": "Our ADK task on Cloud Run + Gemini when useful",
+              "plain": "Rank offers that passed the checks.",
+              "backend": "Deterministic ranking task",
+              "google": "Python on Cloud Run",
               "detail": "Uses the same constraints and sources. Proposed substitutions must be shown to the buyer. If no acceptable choice exists, return “no match,” not an invented supplier.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "A specialist requests data; it cannot bypass the gate ↓"
@@ -377,7 +377,7 @@
               "google": "Our Python code on Cloud Run → Firestore / Cloud Storage",
               "detail": "The server injects a verified RequestContext. The model cannot choose its own tenant. This is our Python interface, not Google Cloud API Gateway or an MCP server.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "Only an allowed read reaches these stores ↓"
@@ -392,7 +392,7 @@
               "google": "Firestore through our gateway",
               "detail": "Only published records in the permitted workspace are eligible. Preserve the source IDs, revisions, timestamps and uncertainty in the returned result.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Read permitted originals",
@@ -401,7 +401,7 @@
               "google": "Cloud Storage through our gateway",
               "detail": "File IDs resolve to server-chosen paths. The tool returns allowed content to its caller; it does not hand the model unrestricted bucket access.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": "Results return: store → gateway → requesting specialist → manager ↑"
@@ -413,17 +413,17 @@
               "title": "Check numbers and return the proposal",
               "plain": "3,000 pieces cannot satisfy a request for 5,000.",
               "backend": "Deterministic validation + SourcingProposal",
-              "google": "Python Decimal/integer arithmetic on Cloud Run; Gemini explains",
+              "google": "Python decimal and integer arithmetic on Cloud Run",
               "detail": "Code checks quantities, compatible units, money and mandatory constraints. Missing freight or delivery remains unknown. The manager assembles the results and speaks politely to the buyer.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
         }
       ],
       "remember": "The document helper is separate: it runs only after an explicit extraction request in the supplier journey. No purchase, reservation or publication tool is given to the sourcing team.",
-      "note": "Arrows show delegation and tool requests. Each tool returns its result to its caller; specialist reports return to the manager. Independent tasks may run concurrently within configured limits."
+      "note": "Arrows show delegation and tool requests. Each tool returns its result to its caller; specialist reports return to the manager. The supplier reports first, followed by evidence and alternatives."
     },
     {
       "key": "activity",
@@ -441,7 +441,7 @@
               "google": "Our agent code on Cloud Run",
               "detail": "Events describe assignments, starts, filtered tool calls, handoffs, results and failures. No hidden prompts, private reasoning, credentials or raw documents go into the buyer feed.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Save the event first",
@@ -450,7 +450,7 @@
               "google": "Firestore run/events records",
               "detail": "The product module adds workspace, event ID, timestamp and sequence. A refresh can read saved events. Only authorized workspace users can see them.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Send it to the browser",
@@ -459,7 +459,7 @@
               "google": "Our FastAPI stream on Cloud Run",
               "detail": "SSE is a one-way stream of updates. The browser reconnects after the last sequence and ignores duplicates. Replaying events does not run tools again.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Update the bot and task card",
@@ -468,7 +468,7 @@
               "google": "Our React UI served by Cloud Run; pre-rendered local assets",
               "detail": "Show task title, parent/recipient, source references and safe result summary. Planned is different from started. Reduced-motion users get the same information as text. No cloud GPU is required.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -492,7 +492,7 @@
               "google": "Firestore publication transaction",
               "detail": "Keep revision 1 as history and point to revision 2 as current. Source changes make affected proposals stale. Requirement edits have the same superseding effect.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Stop the old approval",
@@ -501,7 +501,7 @@
               "google": "Our Cloud Run rules + Firestore current-version reads",
               "detail": "Emit visible stale/invalidation events. Even if a UI misses an event, the final transaction must reject the old versions. A recheck uses the agents from the previous chapter.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -514,9 +514,9 @@
               "plain": "See supplier, quantity, evidence, changes and unknown terms.",
               "backend": "Approval review bound to proposal hash + versions",
               "google": "Our React/FastAPI code + Firestore approval record",
-              "detail": "Prepare an approval with a five-minute proposed expiry. The buyer explicitly clicks to confirm this specific saved draft. A suggestion from an agent is not approval.",
+              "detail": "Prepare an approval with a five-minute expiry. The buyer explicitly clicks to confirm this specific saved draft. A suggestion from an agent is not approval.",
               "kind": "human",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Check and save together",
@@ -525,7 +525,7 @@
               "google": "Firestore transaction, executed by our backend",
               "detail": "Re-read mutable current-version pointers, membership, expiry and the exact approved payload. Concurrent changes cause rejection/retry under the rules. The same valid retry key cannot create a second draft.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -540,7 +540,7 @@
               "google": "Our API on Cloud Run",
               "detail": "Do not silently substitute a supplier or save a draft. A previously saved historical draft can become stale; it stays marked as history.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Valid: one draft is saved",
@@ -549,7 +549,7 @@
               "google": "Firestore",
               "detail": "Nothing is sent, reserved or bought. This demonstration ends at a buyer-approved saved draft. Consequential actions would need their own explicit approval flow.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -572,18 +572,18 @@
               "plain": "Who belongs here? Which supplier can each person manage?",
               "backend": "members · suppliers · workspace ownership",
               "google": "Firestore",
-              "detail": "Planned paths: workspaces/{wid}/members/{uid} and suppliers/{sid}. Membership stores trusted roles and permitted supplier IDs. One business’s records stay separate from another’s.",
+              "detail": "Membership stores trusted roles and permitted supplier IDs. One business’s records stay separate from another’s.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Published catalogue",
               "plain": "What is available, in what unit, according to which revision?",
               "backend": "offers + immutable revisions + profile version",
               "google": "Firestore",
-              "detail": "Store product attributes, decimal quantity, unit, integer minor-unit price, currency and price basis; preserve unknown delivery/freight/tax. Include source times, reviewer and evidence references. Some fields need agreed extensions to today’s minimal Offer type.",
+              "detail": "Store product attributes, decimal quantity, unit, integer minor-unit price, currency and price basis; preserve unknown delivery/freight/tax. Include source times, reviewer and evidence references.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Document labels",
@@ -592,7 +592,7 @@
               "google": "Firestore",
               "detail": "Store private object reference, hash, content type, supplier, scope, receipt time and source revision. Extraction drafts add suggested fields, source pages and uncertainty. Metadata is not the file itself.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Original documents",
@@ -601,7 +601,7 @@
               "google": "Cloud Storage",
               "detail": "File bytes live here. The backend selects workspace/supplier object paths and checks access before returning a file. A raw storage URL is not a public evidence link.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Requests and task history",
@@ -610,7 +610,7 @@
               "google": "Firestore",
               "detail": "Requirements have versions. Runs link to one requirement version. Events have sequence numbers and source revisions so the UI can replay actual activity without repeating actions.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Reviews and saved drafts",
@@ -619,7 +619,7 @@
               "google": "Firestore",
               "detail": "Store the approved snapshot, payload hash, current-source bindings, expiry and outcome. Keep the saved draft distinct from any future sent request or order.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -634,7 +634,7 @@
       "story": "A supplier may already keep their catalogue in Google Sheets. An optional connector can bring selected rows into the same review-and-publish flow, so they do not have to type everything again.",
       "groups": [
         {
-          "label": "Optional route — evaluate after the core workflow works",
+          "label": "Optional route outside the current release",
           "nodes": [
             {
               "title": "Connect an allowed source",
@@ -649,7 +649,7 @@
               "title": "Read the selected catalogue",
               "plain": "Use the standard plug to ask for the permitted rows.",
               "backend": "MCP client → MCP server",
-              "google": "ADK McpToolset → managed Google Sheets MCP",
+              "google": "Possible MCP client → Google Sheets MCP",
               "detail": "Prefer Google’s managed connector over writing a new server. Test client/server compatibility and only enable the read operations needed. MCP is not required for our internal agent-to-agent calls.",
               "kind": "optional",
               "status": "Optional"
@@ -677,7 +677,7 @@
         }
       ],
       "remember": "The current plan has no implemented MCP connection. Google Sheets is the first candidate; it must pass access, scope, compatibility and cost checks. The vendor catalogue is only a discovery list.",
-      "note": "Google Workspace and ADK are in the Google ecosystem, but neither should be described as another Cloud Run service we must deploy."
+      "note": "ADK is an optional client library for this design. The current application coordinates tasks in Python."
     },
     {
       "key": "delivery",
@@ -692,10 +692,10 @@
               "title": "Write and test locally",
               "plain": "Change a small piece and check that it works.",
               "backend": "Local development · React/Vite + FastAPI",
-              "google": "No GCP service required for scaffold tests",
+              "google": "No GCP service required for offline tests",
               "detail": "The frontend and backend run in separate local terminals. Fake model/data adapters keep ordinary tests offline. Real model smoke tests are separately invoked and may cost money.",
               "kind": "custom",
-              "status": "Foundation exists"
+              "status": "Implemented"
             },
             {
               "title": "Review the code change",
@@ -704,7 +704,7 @@
               "google": "GitHub + GitHub Actions; not a Google service",
               "detail": "CI runs frontend and backend checks. A merge/push to the configured main branch can trigger deployment. GitHub CI and Cloud Build are separate systems.",
               "kind": "custom",
-              "status": "Foundation exists"
+              "status": "Implemented"
             },
             {
               "title": "Test and build the package",
@@ -713,7 +713,7 @@
               "google": "Cloud Build",
               "detail": "The configured GitHub connection triggers Cloud Build. The Docker build repeats application tests and creates one image containing the built React UI and FastAPI backend.",
               "kind": "google",
-              "status": "Foundation exists"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
@@ -728,16 +728,16 @@
               "google": "Artifact Registry",
               "detail": "A versioned image identifies what was built. It can be deployed without rebuilding unrelated parts of the application.",
               "kind": "google",
-              "status": "Foundation exists"
+              "status": "Implemented"
             },
             {
               "title": "Run the application",
               "plain": "Serve the website and answer API requests.",
               "backend": "Managed container hosting + service revision",
               "google": "Cloud Run",
-              "detail": "One service hosts the web files, product API, agent code and voice adapter. Firestore, Storage, Firebase and Gemini are separate services it calls. The app skeleton is deployed; planned workflows are not.",
+              "detail": "One service hosts the web files, product API, agent code and voice adapter. Firestore, Storage, Firebase and Gemini are separate services it calls. Model integrations depend on deployment configuration.",
               "kind": "google",
-              "status": "Foundation exists"
+              "status": "Implemented"
             },
             {
               "title": "Check it and recover if needed",
@@ -746,7 +746,7 @@
               "google": "Cloud Run revisions + Cloud Logging",
               "detail": "Ping proves basic routing; it does not prove auth, tenant isolation, voice or approvals. Test the actual journey. Rollback must also respect any data changes.",
               "kind": "custom",
-              "status": "Partly configured"
+              "status": "Operational"
             }
           ],
           "arrow": ""
@@ -770,25 +770,25 @@
               "google": "Cloud Run / Cloud Build service accounts + Google IAM",
               "detail": "Runtime reads/writes permitted data and calls allowed models. Build identity builds/deploys. Do not give agents deployment or project-admin tools. Never put private credentials in browser code.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Operational"
             },
             {
               "title": "Record useful diagnostics",
               "plain": "Know which operation failed and how long it took.",
               "backend": "Structured operational logs",
               "google": "Cloud Logging",
-              "detail": "Log operation, opaque request/run ID, duration, status and safe usage counts. Exclude tokens, private documents, raw audio and full transcripts. This is different from the buyer’s public task timeline.",
+              "detail": "Log operation, opaque request/run ID, duration, status and safe usage counts. Exclude tokens, private documents, raw audio and full transcripts. The buyer sees a separate public task timeline.",
               "kind": "google",
-              "status": "Planned"
+              "status": "Operational"
             },
             {
               "title": "Bound work and spending",
               "plain": "Do a small amount of work, then stop or ask to retry.",
               "backend": "Timeouts + quotas + concurrency + usage controls",
               "google": "Our Cloud Run code + service scaling + Cloud Billing budgets",
-              "detail": "Initial design: min instances 0/max 2; text/extraction 60 seconds; voice capped at five minutes; four model calls/eight data-tool calls per text run and task concurrency two. These are app limits to implement, not free Google allowances. Budget alerts do not stop spending.",
+              "detail": "The application bounds text and extraction work to 60 seconds and voice sessions to two minutes. Daily usage limits and scaling controls reduce exposure. Budget alerts do not stop spending.",
               "kind": "gate",
-              "status": "Planned"
+              "status": "Implemented"
             },
             {
               "title": "Recover honestly",
@@ -797,18 +797,18 @@
               "google": "Our Cloud Run code + Firestore",
               "detail": "Await bounded work within the active request. Do not start an in-memory job and assume it will finish after the response. A longer durable job would need an explicit queue/worker design, such as Cloud Tasks, later.",
               "kind": "custom",
-              "status": "Planned"
+              "status": "Implemented"
             }
           ],
           "arrow": ""
         }
       ],
-      "remember": "The first release does not need Kubernetes, five agent servers, a cloud rendering GPU or an extra orchestration framework alongside ADK."
+      "remember": "One service coordinates the tasks in Python. ADK and MCP are optional extensions."
     }
   ],
   "sources": [
     [
-      "Application baseline and planned scope",
+      "Application baseline and scope",
       "../../README.md"
     ],
     [
@@ -866,7 +866,7 @@
     [
       "Authentication",
       "Prove who signed in.",
-      "Firebase Authentication"
+      "Identity Platform via Firebase Authentication"
     ],
     [
       "Authorization",
@@ -891,12 +891,12 @@
     [
       "Agent",
       "A software helper with a task, instructions and allowed tools.",
-      "Our ADK code + Gemini; not a separate server by default"
+      "Python task inside the Cloud Run service"
     ],
     [
       "Orchestrator",
       "The manager that assigns jobs and combines their results.",
-      "ADK library inside our Cloud Run app"
+      "Python coordinator in Cloud Run. ADK is optional."
     ],
     [
       "Tool gateway",
@@ -905,7 +905,7 @@
     ],
     [
       "Model inference",
-      "Ask an AI model to interpret, extract or explain.",
+      "Ask a model to interpret, extract or transcribe.",
       "Gemini on Vertex AI"
     ],
     [
@@ -936,7 +936,7 @@
     [
       "MCP",
       "A standard way for agents to use external tools.",
-      "ADK client + optional Google Sheets MCP server"
+      "Optional connector design for Google Sheets"
     ],
     [
       "Container",

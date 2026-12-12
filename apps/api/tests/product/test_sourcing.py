@@ -415,3 +415,68 @@ def test_published_supplier_records_through_draft_history(client):
     assert publish_evidence()["source_revision"] != file["source_revision"]
     assert client.get(BASE + "/drafts").json() == [{**draft, "stale": True}]
     assert client.get(BASE + "/catalogue").json() == [published]
+
+
+@pytest.mark.parametrize("query, name, attributes", [
+    ("Cotton 80% polyester 20%", "Cotton 20% polyester 80%", {}),
+    ("80% cotton 20% polyester", "20% cotton 80% polyester", {}),
+    ("Aluminium tube diameter 10 mm", "Aluminium tube", {"diameter": "5 mm", "length": "10 mm"}),
+    ("Aluminium tube diameter 10 mm", "Aluminium tube", {"diameter": "5 mm", "length": "10 m"}),
+    ("Mat width 2 cm thickness 50 mm", "Mat", {"width": "50 cm", "thickness": "2 mm"}),
+    ("Plate 10 mm x 2 mm", "Plate 2 mm x 10 mm", {}),
+    ("Storage -20 °C", "Storage +20 °C", {}),
+    ("Waterproof foam", "Foam", {"description": "Indoor only, not waterproof"}),
+    ("Sugar free biscuits", "Biscuits with sugar and free sample", {}),
+    ("Organic rice", "Rice", {"certification": "confirmed non-organic"}),
+    ("Rice flour", "Rice flour substitute", {}),
+    ("Cable 10 mW", "Cable 10 MW", {}),
+    ("Cable 10mW", "Cable 10MW", {}),
+    ("Cable 10 mW", "Cable 10 MW 2 mW", {}),
+    ("Mat 50 cm width", "Mat", {"width": "25 cm", "length": "50 cm"}),
+    ("Cotton 80% polyester 20%", "Fabric 20% cotton 80% polyester", {}),
+    ("20% cotton", "Fabric 80% cotton 20% polyester", {}),
+    ("Waterproof foam", "Waterproof foam", {"description": "not waterproof"}),
+])
+def test_constraints_bind_at_search_and_recheck(client, query, name, attributes):
+    row = seed(product_name=name, attributes=attributes)
+    assert search(client, product_query=query)["candidate_offer_ids"] == []
+    with pytest.raises(HTTPException) as stale:
+        sourcing._check_terms(brief(product_query=query), row, datetime.now(UTC))
+    assert stale.value.status_code == 409
+
+
+@pytest.mark.parametrize("requested, stated", [("mg", "Mg"), ("mW", "MW"), ("mL", "ML")])
+def test_unit_prefix_case_is_significant(client, requested, stated):
+    row = seed(unit=stated)
+    assert search(client, unit=requested)["candidate_offer_ids"] == []
+    with pytest.raises(HTTPException):
+        sourcing._check_terms(brief(unit=requested), row, datetime.now(UTC))
+
+
+def test_matching_composition_and_dimensions_can_still_be_reviewed(client):
+    seed(product_name="Cotton fabric", attributes={
+        "composition": "80% cotton 20% polyester", "width": "50 cm", "thickness": "2 mm",
+    })
+    review(client, product_query="Cotton 80% polyester 20% fabric width 50 cm thickness 2 mm")
+
+
+def test_later_cheapest_offer_participates_in_ranking(client):
+    for index in range(200):
+        seed(offer_id=f"item{index}")
+    seed(price_minor=1)
+    assert search(client)["candidate_offer_ids"][0] == OFFER
+
+
+
+def test_read_back_latest_owned_request_after_uncertain_edit(client):
+    req, _ = plan(client)
+    path = f"{BASE}/requests/{req['request_id']}"
+    patch = {**brief(destination="Kochi"), "expected_version": 1}
+    edited = client.patch(path, json=patch)
+    assert edited.status_code == 200
+    current = client.get(path)
+    assert current.status_code == 200
+    assert current.json() == edited.json()
+    assert current.json()["requirement_version"] == 2
+    store.put("local", "requests", req["request_id"], {"uid": "other", "requirement": req})
+    assert client.get(path).status_code == 404

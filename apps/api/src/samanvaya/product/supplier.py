@@ -1,8 +1,8 @@
 """Supplier catalogue, private evidence and reviewed publication."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
-from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import PureWindowsPath
@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from google.api_core.exceptions import PreconditionFailed
 from PIL import Image
 from pydantic import (
     AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
@@ -21,6 +22,7 @@ from pypdf import PdfReader
 
 from ..intelligence.service import AgentServiceImpl
 from .access import budget, context, require_role
+from .evidence_policy import checked_evidence_labels
 from .ports import DocumentContent, RequestContext
 from .store import store
 
@@ -38,6 +40,7 @@ def _field_name(key: str) -> str:
 
 
 RecordId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+RetryKey = Annotated[str, StringConstraints(min_length=1, max_length=160, strip_whitespace=True)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Key = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(_field_name)]
 Value = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
@@ -86,9 +89,14 @@ class OfferInput(Input):
         return self
 
 
+class CreateOffer(OfferInput):
+    idempotency_key: RetryKey | None = None
+
+
 class PublishOffer(Input):
     draft_id: RecordId
     expected_revision: Label | None
+    idempotency_key: RetryKey | None = None
 
 
 class PublishedOffer(OfferInput):
@@ -100,6 +108,7 @@ class PublishedOffer(OfferInput):
     profile_version: int = 1
     received_at: str | None = None
     evidence_revisions: dict[str, str] = Field(default_factory=dict)
+    invalid_evidence_ids: list[RecordId] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class FileMetadata(BaseModel):
@@ -134,6 +143,7 @@ class Review(Input):
     fields: dict[Key, Value] = Field(min_length=1, max_length=64)
     expected_revision: Label
     reviewed: bool
+    idempotency_key: RetryKey | None = None
 
     @field_validator("reviewed")
     @classmethod
@@ -164,14 +174,41 @@ def _owned(ctx: RequestContext, record: dict | None) -> dict:
     return record
 
 
-def _evidence_versions(read, supplier_id: str, ids: list[str]) -> dict[str, str]:
+def _digest(value) -> str:
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _operation(ctx: RequestContext, action: str, key: str | None) -> str | None:
+    # The transaction itself is workspace-scoped. Never trust a client key as a record ID.
+    return _digest([ctx.uid, "supplier", action, key]) if key else None
+
+
+def _prior(tx, key: str | None, fingerprint: str) -> dict | None:
+    if not key:
+        return None
+    prior = tx.get("idempotency", key)
+    if prior and prior["fingerprint"] != fingerprint:
+        raise HTTPException(409, "That retry belongs to a different request. Refresh and review again.")
+    return prior
+
+
+def _remember(tx, key: str | None, fingerprint: str, **record) -> None:
+    if key:
+        tx.put("idempotency", key, {"fingerprint": fingerprint, **record})
+
+
+def _evidence_snapshot(read, offer: dict) -> dict:
     versions = {}
-    for file_id in ids:
+    invalid = []
+    now = datetime.fromisoformat(_now())
+    for file_id in offer["evidence_ids"]:
         file = read("files", file_id)
-        if not file or file["supplier_id"] != supplier_id or file["status"] != "published":
+        if not file or file["supplier_id"] != offer["supplier_id"] or file["status"] != "published":
             raise HTTPException(404, "Published evidence not found")
         versions[file_id] = file["source_revision"]
-    return versions
+        if checked_evidence_labels(file, offer, now) is None:
+            invalid.append(file_id)
+    return {"evidence_revisions": versions, **({"invalid_evidence_ids": invalid} if invalid else {})}
 
 
 @router.get("/catalogue", response_model=list[PublishedOffer], response_model_exclude_unset=True)
@@ -186,26 +223,40 @@ def catalogue(ctx: RequestContext = Depends(context)):
 
 
 @router.post("/catalogue")
-def create_offer(body: OfferInput, ctx: RequestContext = Depends(context)):
+def create_offer(body: CreateOffer, ctx: RequestContext = Depends(context)):
     require_role(ctx, "supplier")
     if body.supplier_id not in ctx.supplier_ids:
         raise HTTPException(403, "Supplier access required")
     budget(ctx, "write")
-    wid = ctx.workspace_id
-    base = None
-    if body.offer_id:
-        current = _owned(ctx, store.get(wid, "offers", body.offer_id))
-        if current["supplier_id"] != body.supplier_id:
-            raise HTTPException(404, "Offer not found")
-        base = current["source_revision"]
-    evidence = _evidence_versions(partial(store.get, wid), body.supplier_id, body.evidence_ids)
-    offer = {**body.model_dump(), "offer_id": body.offer_id or uuid4().hex}
+    key = _operation(ctx, "draft", body.idempotency_key)
+    payload = body.model_dump(exclude={"idempotency_key"})
+    fingerprint = _digest(payload)
+    offer = {**payload, "offer_id": body.offer_id or uuid4().hex}
     draft_id = uuid4().hex
-    store.put(wid, "offer_drafts", draft_id, {
-        "supplier_id": body.supplier_id, "offer": offer, "base_revision": base,
-        "evidence_revisions": evidence, "received_at": _now(), "created_by": ctx.uid,
-    })
-    return {**offer, "draft_id": draft_id}
+
+    def save(tx):
+        prior = _prior(tx, key, fingerprint)
+        if prior:
+            draft = _owned(ctx, tx.get("offer_drafts", prior["draft_id"]))
+            return {**draft["offer"], "draft_id": prior["draft_id"],
+                    "evidence_revisions": draft["evidence_revisions"],
+                    "invalid_evidence_ids": draft.get("invalid_evidence_ids", [])}
+        base = None
+        if body.offer_id:
+            current = _owned(ctx, tx.get("offers", body.offer_id))
+            if current["supplier_id"] != body.supplier_id:
+                raise HTTPException(404, "Offer not found")
+            base = current["source_revision"]
+        evidence = _evidence_snapshot(tx.get, offer)
+        tx.put("offer_drafts", draft_id, {
+            "supplier_id": body.supplier_id, "offer": offer, "base_revision": base,
+            **evidence, "received_at": _now(), "created_by": ctx.uid,
+        })
+        _remember(tx, key, fingerprint, draft_id=draft_id)
+        return {**offer, "draft_id": draft_id, "evidence_revisions": evidence["evidence_revisions"],
+                "invalid_evidence_ids": evidence.get("invalid_evidence_ids", [])}
+
+    return store.atomic(ctx.workspace_id, save)
 
 
 @router.post("/catalogue/{offer_id}/publish", response_model=PublishedOffer)
@@ -213,6 +264,8 @@ def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = 
     require_role(ctx, "supplier")
     budget(ctx, "write")
     revision, published_at = uuid4().hex, _now()
+    key = _operation(ctx, "publish", body.idempotency_key)
+    fingerprint = _digest([offer_id, body.draft_id, body.expected_revision])
 
     def publish(tx):
         draft = _owned(ctx, tx.get("offer_drafts", body.draft_id))
@@ -223,19 +276,24 @@ def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = 
         if current and current["supplier_id"] != offer["supplier_id"]:
             raise HTTPException(404, "Offer not found")
         current_revision = current["source_revision"] if current else None
-        if draft["base_revision"] != body.expected_revision or current_revision != body.expected_revision:
+        prior = _prior(tx, key, fingerprint)
+        if prior and current_revision == prior["revision"]:
+            return current
+        if prior or draft["base_revision"] != body.expected_revision or current_revision != body.expected_revision:
             raise HTTPException(409, "Offer changed. Refresh and review again.")
-        evidence = _evidence_versions(tx.get, offer["supplier_id"], offer["evidence_ids"])
-        if evidence != draft["evidence_revisions"]:
+        evidence = _evidence_snapshot(tx.get, offer)
+        if (evidence["evidence_revisions"] != draft["evidence_revisions"]
+                or evidence.get("invalid_evidence_ids") != draft.get("invalid_evidence_ids")):
             raise HTTPException(409, "Evidence changed. Refresh and review again.")
         result = {
             **offer, "source_revision": revision, "published_at": published_at,
-            "profile_version": 1, "received_at": draft["received_at"], "evidence_revisions": evidence,
+            "profile_version": 1, "received_at": draft["received_at"], **evidence,
         }
         tx.put(f"offers/{offer_id}/revisions", revision, {
             **result, "published_by": ctx.uid, "draft_id": body.draft_id,
         })
         tx.put("offers", offer_id, result)
+        _remember(tx, key, fingerprint, revision=revision)
         return result
 
     return store.atomic(ctx.workspace_id, publish)
@@ -281,6 +339,7 @@ def _inspect_file(file: UploadFile) -> tuple[str, str, bytes, int]:
 def upload(
     file: UploadFile, supplier_id: Annotated[Label, Form()], scope: Annotated[Scope, Form()],
     reference: Annotated[Label, Form()], ctx: RequestContext = Depends(context),
+    idempotency_key: Annotated[RetryKey | None, Form()] = None,
 ):
     require_role(ctx, "supplier")
     if supplier_id not in ctx.supplier_ids:
@@ -288,19 +347,46 @@ def upload(
     budget(ctx, "write")
     name, media_type, data, pages = _inspect_file(file)
     file_id, revision = uuid4().hex, uuid4().hex
+    checksum = sha256(data).hexdigest()
+    key = _operation(ctx, "upload", idempotency_key)
+    fingerprint = _digest([supplier_id, scope, reference, name, media_type, checksum])
+
+    # Bind the key to the bytes before leaving the transaction for private Storage.
+    # A crashed worker can resume at the same object without creating another file.
+    def reserve(tx):
+        prior = _prior(tx, key, fingerprint)
+        if prior:
+            return prior["file_id"]
+        _remember(tx, key, fingerprint, file_id=file_id)
+        return file_id
+
+    if key:
+        file_id = store.atomic(ctx.workspace_id, reserve)
+        existing = store.get(ctx.workspace_id, "files", file_id)
+        if existing:
+            return _owned(ctx, existing)
     record = {
         "file_id": file_id, "name": name, "supplier_id": supplier_id, "scope": scope,
         "reference": reference, "status": "uploaded", "source_revision": revision, "fields": {},
-        "media_type": media_type, "pages": pages, "sha256": sha256(data).hexdigest(), "received_at": _now(),
+        "media_type": media_type, "pages": pages, "sha256": checksum, "received_at": _now(),
     }
-    store.upload(ctx.workspace_id, file_id, data, media_type)
+    try:
+        store.upload(ctx.workspace_id, file_id, data, media_type)
+    except PreconditionFailed:
+        # Create-only upload already completed, possibly before a lost response.
+        if not key:
+            raise
+        _read_bytes(ctx.workspace_id, record)
 
     def save(tx):
+        existing = tx.get("files", file_id)
+        if existing:
+            return _owned(ctx, existing)
         tx.put(f"files/{file_id}/revisions", revision, {**record, "uploaded_by": ctx.uid})
         tx.put("files", file_id, record)
+        return record
 
-    store.atomic(ctx.workspace_id, save)
-    return record
+    return store.atomic(ctx.workspace_id, save)
 
 
 @router.get("/files", response_model=list[FileMetadata])
@@ -393,6 +479,8 @@ def publish_extraction(extraction_id: RecordId, body: Review, ctx: RequestContex
     require_role(ctx, "supplier")
     budget(ctx, "write")
     revision, published_at = uuid4().hex, _now()
+    key = _operation(ctx, "review", body.idempotency_key)
+    fingerprint = _digest([extraction_id, body.expected_revision, body.fields])
 
     def publish(tx):
         draft = _owned(ctx, tx.get("extractions", extraction_id))
@@ -400,8 +488,11 @@ def publish_extraction(extraction_id: RecordId, body: Review, ctx: RequestContex
         file = tx.get("files", file_id)
         if not file or file["supplier_id"] != draft["supplier_id"]:
             raise HTTPException(404, "File not found")
+        prior = _prior(tx, key, fingerprint)
+        if prior and file["source_revision"] == prior["revision"]:
+            return file
         if (
-            draft["status"] != "draft" or draft["source_revision"] != body.expected_revision
+            prior or draft["status"] != "draft" or draft["source_revision"] != body.expected_revision
             or file["source_revision"] != body.expected_revision
         ):
             raise HTTPException(409, "Evidence changed. Refresh and review again.")
@@ -413,6 +504,7 @@ def publish_extraction(extraction_id: RecordId, body: Review, ctx: RequestContex
             **result, "reviewed_by": ctx.uid, "extraction_id": extraction_id,
         })
         tx.put("files", file_id, result)
+        _remember(tx, key, fingerprint, revision=revision)
         return result
 
     return store.atomic(ctx.workspace_id, publish)
