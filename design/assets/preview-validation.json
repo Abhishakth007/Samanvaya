@@ -1,0 +1,61 @@
+{
+  "gpu": true,
+  "devices": [
+    "NVIDIA GeForce RTX 5050 Laptop GPU"
+  ],
+  "backend": "OPTIX",
+  "blender": "5.2.2 LTS",
+  "render": "Cycles",
+  "characters": {
+    "manager": {
+      "triangles": 17392,
+      "render_objects": 28,
+      "gesture": "Calm open-hand delegation, deliberate nod; brass senior trim.",
+      "root_x": -3.5999999046325684
+    },
+    "supplier": {
+      "triangles": 13688,
+      "render_objects": 22,
+      "gesture": "Enthusiastic shoulder-and-elbow wave with a friendly head tilt.",
+      "root_x": -1.7999999523162842
+    },
+    "evidence": {
+      "triangles": 13688,
+      "render_objects": 22,
+      "gesture": "Small inspection nod and measured acknowledging hand.",
+      "root_x": 0.0
+    },
+    "alternatives": {
+      "triangles": 13688,
+      "render_objects": 22,
+      "gesture": "Alternating open hands to present two possibilities.",
+      "root_x": 1.7999999523162842
+    },
+    "documents": {
+      "triangles": 13688,
+      "render_objects": 22,
+      "gesture": "Two hands gently present an imaginary document, then settle.",
+      "root_x": 3.5999999046325684
+    }
+  },
+  "animation": {
+    "frames": [
+      1,
+      48
+    ],
+    "fps": 24,
+    "matching_endpoint": 49,
+    "preview_frames": 24,
+    "preview_fps": 12,
+    "duration_seconds": 2,
+    "root_placement": "static; never keyframed"
+  },
+  "validation": {
+    "checked_frames": 49,
+    "static_root_x_pass": true,
+    "loop_matrix_max_error": 0.0,
+    "camera_margin_fraction": 0.0375942587852478,
+    "minimum_world_x_gap": 0.2935498356819153,
+    "triangle_budget_pass": true
+  }
+}

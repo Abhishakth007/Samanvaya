@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "checks": [
+    "Agent task details open and close with Escape",
+    "Unchecked buyer approval cannot create a draft",
+    "Stock change invalidates an already-open approval",
+    "Fresh alternative approval creates one unsent Nila draft",
+    "Repeated approval does not duplicate the draft",
+    "CSV row requires review before publication",
+    "Batch scope survives attachment; explicit extraction and supplier review precede publication",
+    "Food profile changes fields and supplier units",
+    "No match, tool failure and reconnect are distinct states"
+  ],
+  "errors": []
+}

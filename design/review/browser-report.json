@@ -1,0 +1,57 @@
+{
+  "browser": "Chromium",
+  "checks": [
+    {
+      "route": "buyer",
+      "title": "A little coordination. A lot of possibility.",
+      "horizontalOverflow": false,
+      "brokenImages": [],
+      "buttons": 24
+    },
+    {
+      "route": "supplier",
+      "title": "Good information starts here.",
+      "horizontalOverflow": false,
+      "brokenImages": [],
+      "buttons": 6
+    },
+    {
+      "route": "templates",
+      "title": "Different businesses. Shared understanding.",
+      "horizontalOverflow": false,
+      "brokenImages": [],
+      "buttons": 6
+    },
+    {
+      "route": "history",
+      "title": "Every handoff has a story.",
+      "horizontalOverflow": false,
+      "brokenImages": [],
+      "buttons": 2
+    },
+    {
+      "route": "buyer-mobile-reduced",
+      "horizontalOverflow": false,
+      "motionClass": "reduced-motion "
+    },
+    {
+      "route": "state-gallery-mobile",
+      "horizontalOverflow": false,
+      "voiceState": "Microphone permission denied",
+      "designedStateCards": 18
+    },
+    {
+      "route": "motion-normal",
+      "frame": "12",
+      "reduced": "false",
+      "status": "Frozen preview"
+    },
+    {
+      "route": "motion-reduced",
+      "frame": "0",
+      "reduced": "true",
+      "status": "Reduced motion · static pose"
+    }
+  ],
+  "errors": []
+}

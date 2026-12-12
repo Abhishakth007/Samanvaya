@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "cases": [
+    "frozen pose",
+    "forced reduced motion",
+    "OS reduced motion",
+    "play/pause",
+    "single-play stop",
+    "live preference changes",
+    "scrubbing",
+    "hidden-page pause"
+  ],
+  "scope": "Pure JS harness; browser visual screenshots blocked by local-file URL policy."
+}

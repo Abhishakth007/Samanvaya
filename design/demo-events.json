@@ -1,0 +1,2692 @@
+[
+  {
+    "schema_version": "1.0",
+    "event_id": "event_001",
+    "sequence": 1,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:00:05Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [],
+    "agent": "manager",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Simulated supplier-to-buyer workflow started.",
+    "data": {
+      "brief": "Demonstrate reviewed evidence, sourcing and draft-only approval."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_002",
+    "sequence": 2,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:10Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Supplier opened evidence review.",
+    "data": {
+      "brief": "Review and publish a certificate linked to the tote bag batch."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_003",
+    "sequence": 3,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:15Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Supplier requested document extraction.",
+    "data": {
+      "call_id": "call_extract",
+      "tool": "extract_document",
+      "arguments": {
+        "file_id": "file_certificate",
+        "profile_version": "textile_v1"
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_004",
+    "sequence": 4,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:20Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Extraction job queued.",
+    "data": {
+      "call_id": "call_extract",
+      "tool": "extract_document",
+      "job_id": "job_extract",
+      "cache_hit": false,
+      "extractor_version": "extractor_demo_v1"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_005",
+    "sequence": 5,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_documents",
+    "parent_task_id": "task_upload",
+    "timestamp": "2026-12-12T09:00:25Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "documents",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Document agent started.",
+    "data": {
+      "brief": "Read issuer, identifier, coverage and dates from the supplied certificate."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_006",
+    "sequence": 6,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_documents",
+    "parent_task_id": "task_upload",
+    "timestamp": "2026-12-12T09:00:30Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "documents",
+    "type": "report",
+    "status": "completed",
+    "summary": "Extracted fields are ready for supplier review.",
+    "data": {
+      "kind": "extraction",
+      "job_id": "job_extract",
+      "profile_version": "textile_v1",
+      "extractor_version": "extractor_demo_v1",
+      "review_state": "unreviewed",
+      "fields": [
+        {
+          "name": "issuer",
+          "value": "Demo Textile Certification Body",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "certificate_id",
+          "value": "DEMO-COTTON-001",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "coverage",
+          "value": "supplier_kaveri / product_tote / batch_demo",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "issued_at",
+          "value": "2026-11-01",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "expires_at",
+          "value": "2027-11-01",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_007",
+    "sequence": 7,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_documents",
+    "parent_task_id": "task_upload",
+    "timestamp": "2026-12-12T09:00:35Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "documents",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Document extraction finished.",
+    "data": {
+      "outcome": "Draft fields returned; no publication or independent verification."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_008",
+    "sequence": 8,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:40Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "extraction_reviewed",
+    "status": "completed",
+    "summary": "Supplier confirmed the extracted fields.",
+    "data": {
+      "job_id": "job_extract",
+      "file_id": "file_certificate",
+      "profile_version": "textile_v1",
+      "reviewer_id": "user_supplier",
+      "decision": "supplier_confirmed",
+      "fields": [
+        {
+          "name": "issuer",
+          "value": "Demo Textile Certification Body",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "certificate_id",
+          "value": "DEMO-COTTON-001",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "coverage",
+          "value": "supplier_kaveri / product_tote / batch_demo",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "issued_at",
+          "value": "2026-11-01",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        },
+        {
+          "name": "expires_at",
+          "value": "2027-11-01",
+          "certainty": "readable",
+          "evidence": [
+            {
+              "source": {
+                "source_id": "source_certificate_file",
+                "version": 1,
+                "revision_id": "revision_file_1"
+              },
+              "file_id": "file_certificate",
+              "page": 1,
+              "locator": "Issuer and product scope table"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_009",
+    "sequence": 9,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:45Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "source_published",
+    "status": "published",
+    "summary": "Supplier published reviewed certificate revision 1.",
+    "data": {
+      "source": {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      "profile_version": "textile_v1",
+      "reviewer_id": "user_supplier",
+      "publication_kind": "certificate",
+      "quantity": null,
+      "provenance": {
+        "supplier_id": "supplier_kaveri",
+        "supplied_by": "user_supplier",
+        "received_at": "2026-12-12T09:00:45Z",
+        "observed_at": "2026-12-12T08:55:00Z",
+        "published_at": "2026-12-12T09:00:45Z",
+        "expires_at": "2026-12-13T09:00:00Z",
+        "freshness": "current",
+        "certainty": "supplier_reported",
+        "uncertainty": [
+          "Illustrative supplier-confirmed evidence; authenticity not independently verified."
+        ],
+        "verification_evidence": []
+      },
+      "unit_price_minor": null,
+      "currency": null,
+      "price_basis": null
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_010",
+    "sequence": 10,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:50Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "source_published",
+    "status": "published",
+    "summary": "Supplier published 6,000 units.",
+    "data": {
+      "source": {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      "profile_version": "textile_v1",
+      "reviewer_id": "user_supplier",
+      "publication_kind": "catalogue",
+      "quantity": {
+        "value": "6000",
+        "unit": "units"
+      },
+      "provenance": {
+        "supplier_id": "supplier_kaveri",
+        "supplied_by": "user_supplier",
+        "received_at": "2026-12-12T09:00:50Z",
+        "observed_at": "2026-12-12T08:55:00Z",
+        "published_at": "2026-12-12T09:00:50Z",
+        "expires_at": "2026-12-13T09:00:00Z",
+        "freshness": "current",
+        "certainty": "supplier_reported",
+        "uncertainty": [
+          "Illustrative supplier-confirmed evidence; authenticity not independently verified."
+        ],
+        "verification_evidence": []
+      },
+      "unit_price_minor": 4200,
+      "currency": "INR",
+      "price_basis": "base"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_011",
+    "sequence": 11,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_upload",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:00:55Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Supplier publication finished.",
+    "data": {
+      "outcome": "Published catalogue and certificate available to this workspace."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_012",
+    "sequence": 12,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_nila",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:00Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [],
+    "agent": "supplier_user",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Nila opened catalogue publication.",
+    "data": {
+      "brief": "Publish supplier-owned cotton tote bag availability."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_013",
+    "sequence": 13,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_nila",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:05Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "source_published",
+    "status": "published",
+    "summary": "Nila published 8,000 cotton tote bags at INR 45/unit.",
+    "data": {
+      "source": {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      },
+      "profile_version": "textile_v1",
+      "reviewer_id": "user_nila",
+      "publication_kind": "catalogue",
+      "quantity": {
+        "value": "8000",
+        "unit": "units"
+      },
+      "provenance": {
+        "supplier_id": "supplier_nila",
+        "supplied_by": "user_nila",
+        "received_at": "2026-12-12T09:01:05Z",
+        "observed_at": "2026-12-12T08:55:00Z",
+        "published_at": "2026-12-12T09:01:05Z",
+        "expires_at": "2026-12-13T09:00:00Z",
+        "freshness": "current",
+        "certainty": "supplier_reported",
+        "uncertainty": [
+          "Required certificate evidence has not been supplied."
+        ],
+        "verification_evidence": []
+      },
+      "unit_price_minor": 4500,
+      "currency": "INR",
+      "price_basis": "base"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_014",
+    "sequence": 14,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_nila",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:10Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Nila catalogue published.",
+    "data": {
+      "outcome": "8,000 units at INR 45/unit; certificate evidence remains missing."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_015",
+    "sequence": 15,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:01:15Z",
+    "origin": "simulated",
+    "requirement_version": 0,
+    "source_versions": [],
+    "agent": "manager",
+    "type": "voice_status",
+    "status": "changed",
+    "summary": "Voice is listening.",
+    "data": {
+      "state": "listening",
+      "language": "en-IN"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_016",
+    "sequence": 16,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:01:20Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [],
+    "agent": "buyer",
+    "type": "requirement_updated",
+    "status": "changed",
+    "summary": "Buyer confirmed 5,000 units of cotton tote bags.",
+    "data": {
+      "previous_version": 0,
+      "requirement": {
+        "product": "cotton tote bags",
+        "quantity": {
+          "value": "5000",
+          "unit": "units"
+        },
+        "mandatory": [
+          "Cotton tote bags",
+          "Organic certificate covering product_tote / batch_demo"
+        ],
+        "preferences": [],
+        "max_unit_price_minor": 4500,
+        "currency": "INR",
+        "price_basis": "base",
+        "freight": "unknown",
+        "tax": "unknown",
+        "destination": "Tiruppur",
+        "deadline": "2026-12-22T12:30:00Z",
+        "timezone": "Asia/Calcutta",
+        "profile_version": "textile_v1"
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_017",
+    "sequence": 17,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:01:25Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [],
+    "agent": "manager",
+    "type": "voice_status",
+    "status": "changed",
+    "summary": "Checking supplier information.",
+    "data": {
+      "state": "processing",
+      "language": "en-IN"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_018",
+    "sequence": 18,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:30Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [],
+    "agent": "manager",
+    "type": "task_dispatched",
+    "status": "planned",
+    "summary": "Manager assigned supplier lookup.",
+    "data": {
+      "assignee": "supplier",
+      "brief": "Find offers for requirement version 1 within this workspace.",
+      "deadline": "2026-12-12T09:10:00Z"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_019",
+    "sequence": 19,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:35Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [],
+    "agent": "supplier",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Supplier agent started.",
+    "data": {
+      "brief": "Find permitted cotton tote bag offers."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_020",
+    "sequence": 20,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:40Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [],
+    "agent": "supplier",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Looking up supplier-published offers.",
+    "data": {
+      "call_id": "call_lookup",
+      "tool": "lookup_suppliers",
+      "arguments": {
+        "requirement_version": 1
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_021",
+    "sequence": 21,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:45Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "supplier",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Found Kaveri and Nila candidate offers.",
+    "data": {
+      "call_id": "call_lookup",
+      "tool": "lookup_suppliers",
+      "result_count": 2,
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_022",
+    "sequence": 22,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:50Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "supplier",
+    "type": "report",
+    "status": "completed",
+    "summary": "6,000 units covers the requested quantity.",
+    "data": {
+      "kind": "sourcing",
+      "conclusion": "quantity_fits",
+      "requested": {
+        "value": "5000",
+        "unit": "units"
+      },
+      "available": {
+        "value": "6000",
+        "unit": "units"
+      },
+      "shortage": {
+        "value": "0",
+        "unit": "units"
+      },
+      "findings": [
+        "Supplier reports 6,000 units; base price INR 42/unit.",
+        "Freight and tax remain unconfirmed; certificate checks pending.",
+        "Nila reports 8,000 units at INR 45/unit; mandatory certificate evidence is missing."
+      ],
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_023",
+    "sequence": 23,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:01:55Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Candidate lookup finished.",
+    "data": {
+      "outcome": "One candidate sent to the manager."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_024",
+    "sequence": 24,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:00Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "task_dispatched",
+    "status": "planned",
+    "summary": "Manager assigned evidence checks.",
+    "data": {
+      "assignee": "evidence",
+      "brief": "Check quantity, price and required certificate coverage.",
+      "deadline": "2026-12-12T09:10:00Z"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_025",
+    "sequence": 25,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:02:05Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "handoff",
+    "status": "completed",
+    "summary": "Manager forwarded the candidate and evidence.",
+    "data": {
+      "from_task_id": "task_supplier",
+      "to_task_id": "task_evidence",
+      "to_agent": "evidence",
+      "brief": "Check this candidate against requirement version 1.",
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_026",
+    "sequence": 26,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:10Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Evidence agent started.",
+    "data": {
+      "brief": "Check published supplier facts and certificate scope."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_027",
+    "sequence": 27,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:15Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Checking source versions and constraints.",
+    "data": {
+      "call_id": "call_check",
+      "tool": "check_evidence",
+      "arguments": {
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_cotton",
+            "version": 1,
+            "revision_id": "revision_cotton_1"
+          },
+          {
+            "source_id": "source_certificate",
+            "version": 1,
+            "revision_id": "revision_certificate_1"
+          },
+          {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_028",
+    "sequence": 28,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:20Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "task_progress",
+    "status": "running",
+    "summary": "Two of three checks completed.",
+    "data": {
+      "completed": 2,
+      "total": 3,
+      "unit": "checks"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_029",
+    "sequence": 29,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:25Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Evidence checks returned.",
+    "data": {
+      "call_id": "call_check",
+      "tool": "check_evidence",
+      "result_count": 1,
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_030",
+    "sequence": 30,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:30Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "report",
+    "status": "completed",
+    "summary": "Quantity and base price fit; landed cost remains unknown.",
+    "data": {
+      "kind": "sourcing",
+      "conclusion": "provisional",
+      "requested": {
+        "value": "5000",
+        "unit": "units"
+      },
+      "available": {
+        "value": "6000",
+        "unit": "units"
+      },
+      "shortage": {
+        "value": "0",
+        "unit": "units"
+      },
+      "findings": [
+        "Base price INR 42/unit is within INR 45/unit.",
+        "Supplier-confirmed certificate covers the requested product/batch; authenticity is not independently verified.",
+        "Freight and tax unconfirmed."
+      ],
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_031",
+    "sequence": 31,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:02:35Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Evidence review finished.",
+    "data": {
+      "outcome": "Provisional candidate ready for buyer review."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_032",
+    "sequence": 32,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:02:40Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "approval_requested",
+    "status": "pending",
+    "summary": "Review the exact draft RFQ proposal.",
+    "data": {
+      "binding": {
+        "approval_id": "approval_1",
+        "buyer_id": "user_buyer",
+        "action": "create_draft_rfq",
+        "payload_hash": "22d31cd41e6468908768c3b4b5fa7c3736d8d00732ba8b280571eefef1f5fdea",
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_cotton",
+            "version": 1,
+            "revision_id": "revision_cotton_1"
+          },
+          {
+            "source_id": "source_certificate",
+            "version": 1,
+            "revision_id": "revision_certificate_1"
+          },
+          {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          }
+        ],
+        "expires_at": "2026-12-12T09:20:00Z",
+        "idempotency_key": "draft_key_1",
+        "draft_quantity": {
+          "value": "5000",
+          "unit": "units"
+        },
+        "unresolved_terms": [
+          "Freight and tax unconfirmed."
+        ]
+      },
+      "proposal": "Prepare a draft RFQ to supplier_kaveri for 5000 cotton tote bags at INR 42/unit. Freight and tax unconfirmed. Do not send."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_033",
+    "sequence": 33,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:02:45Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "buyer",
+    "type": "approval_granted",
+    "status": "approved",
+    "summary": "Buyer explicitly approved this draft action.",
+    "data": {
+      "binding": {
+        "approval_id": "approval_1",
+        "buyer_id": "user_buyer",
+        "action": "create_draft_rfq",
+        "payload_hash": "22d31cd41e6468908768c3b4b5fa7c3736d8d00732ba8b280571eefef1f5fdea",
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_cotton",
+            "version": 1,
+            "revision_id": "revision_cotton_1"
+          },
+          {
+            "source_id": "source_certificate",
+            "version": 1,
+            "revision_id": "revision_certificate_1"
+          },
+          {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          }
+        ],
+        "expires_at": "2026-12-12T09:20:00Z",
+        "idempotency_key": "draft_key_1",
+        "draft_quantity": {
+          "value": "5000",
+          "unit": "units"
+        },
+        "unresolved_terms": [
+          "Freight and tax unconfirmed."
+        ]
+      },
+      "decision": "explicit_buyer_confirmation"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_034",
+    "sequence": 34,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:02:50Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Creating the approved draft after version checks.",
+    "data": {
+      "call_id": "call_draft_1",
+      "tool": "create_draft_rfq",
+      "arguments": {
+        "approval_id": "approval_1",
+        "idempotency_key": "draft_key_1"
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_035",
+    "sequence": 35,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:02:55Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Approved draft saved.",
+    "data": {
+      "call_id": "call_draft_1",
+      "tool": "create_draft_rfq",
+      "draft_id": "draft_1",
+      "approval_id": "approval_1",
+      "reused": false
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_036",
+    "sequence": 36,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:03:00Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "system",
+    "type": "draft_created",
+    "status": "completed",
+    "summary": "Draft created — not sent.",
+    "data": {
+      "draft_id": "draft_1",
+      "approval_id": "approval_1",
+      "idempotency_key": "draft_key_1",
+      "action": "create_draft_rfq",
+      "delivery_status": "not_sent",
+      "reused": false
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_037",
+    "sequence": 37,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_stock",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:05Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Supplier opened a stock update.",
+    "data": {
+      "brief": "Publish corrected supplier-reported availability."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_038",
+    "sequence": 38,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_stock",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:10Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "stock_changed",
+    "status": "changed",
+    "summary": "Supplier reduced availability from 6,000 to 3,000 units.",
+    "data": {
+      "supplier_id": "supplier_kaveri",
+      "previous_source": {
+        "source_id": "source_cotton",
+        "version": 1,
+        "revision_id": "revision_cotton_1"
+      },
+      "current_source": {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      "previous_quantity": {
+        "value": "6000",
+        "unit": "units"
+      },
+      "current_quantity": {
+        "value": "3000",
+        "unit": "units"
+      },
+      "affected_task_ids": [
+        "task_supplier",
+        "task_evidence"
+      ],
+      "provenance": {
+        "supplier_id": "supplier_kaveri",
+        "supplied_by": "user_supplier",
+        "received_at": "2026-12-12T09:03:10Z",
+        "observed_at": "2026-12-12T08:55:00Z",
+        "published_at": "2026-12-12T09:03:10Z",
+        "expires_at": "2026-12-13T09:00:00Z",
+        "freshness": "current",
+        "certainty": "supplier_reported",
+        "uncertainty": [
+          "Illustrative supplier-confirmed evidence; authenticity not independently verified."
+        ],
+        "verification_evidence": []
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_039",
+    "sequence": 39,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_stock",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:15Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "supplier_user",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Stock revision 2 published.",
+    "data": {
+      "outcome": "Affected comparisons require a fresh check."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_040",
+    "sequence": 40,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:03:20Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "system",
+    "type": "approval_invalidated",
+    "status": "invalidated",
+    "summary": "Prior approval invalidated; the earlier draft is stale.",
+    "data": {
+      "approval_id": "approval_1",
+      "reason": "source_changed",
+      "previous_source_versions": [
+        {
+          "source_id": "source_cotton",
+          "version": 1,
+          "revision_id": "revision_cotton_1"
+        },
+        {
+          "source_id": "source_certificate",
+          "version": 1,
+          "revision_id": "revision_certificate_1"
+        },
+        {
+          "source_id": "source_certificate_file",
+          "version": 1,
+          "revision_id": "revision_file_1"
+        }
+      ],
+      "current_source_versions": [
+        {
+          "source_id": "source_cotton",
+          "version": 2,
+          "revision_id": "revision_cotton_2"
+        },
+        {
+          "source_id": "source_certificate",
+          "version": 1,
+          "revision_id": "revision_certificate_1"
+        },
+        {
+          "source_id": "source_certificate_file",
+          "version": 1,
+          "revision_id": "revision_file_1"
+        }
+      ],
+      "affected_draft_ids": [
+        "draft_1"
+      ],
+      "requires_new_approval": true
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_041",
+    "sequence": 41,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_evidence",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:25Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "system",
+    "type": "task_superseded",
+    "status": "superseded",
+    "summary": "Previous evidence report is outdated.",
+    "data": {
+      "reason": "source_changed",
+      "replacement_task_id": "task_recheck"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_042",
+    "sequence": 42,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_supplier",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:30Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "system",
+    "type": "task_superseded",
+    "status": "superseded",
+    "summary": "Previous supplier result is outdated.",
+    "data": {
+      "reason": "source_changed",
+      "replacement_task_id": "task_recheck"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_043",
+    "sequence": 43,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:35Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "task_dispatched",
+    "status": "planned",
+    "summary": "Manager assigned a fresh check.",
+    "data": {
+      "assignee": "evidence",
+      "brief": "Recheck the original 5,000 units request against stock revision 2.",
+      "deadline": "2026-12-12T09:10:00Z"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_044",
+    "sequence": 44,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:40Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Evidence agent started the new check.",
+    "data": {
+      "brief": "Compute availability and shortage without altering the request."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_045",
+    "sequence": 45,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:45Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Checking revised stock.",
+    "data": {
+      "call_id": "call_recheck",
+      "tool": "check_evidence",
+      "arguments": {
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_cotton",
+            "version": 2,
+            "revision_id": "revision_cotton_2"
+          },
+          {
+            "source_id": "source_certificate",
+            "version": 1,
+            "revision_id": "revision_certificate_1"
+          },
+          {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_046",
+    "sequence": 46,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:50Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Revised checks returned.",
+    "data": {
+      "call_id": "call_recheck",
+      "tool": "check_evidence",
+      "result_count": 1,
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_047",
+    "sequence": 47,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:03:55Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "report",
+    "status": "completed",
+    "summary": "Only 3,000 units available; shortage is 2,000 units.",
+    "data": {
+      "kind": "sourcing",
+      "conclusion": "partial",
+      "requested": {
+        "value": "5000",
+        "unit": "units"
+      },
+      "available": {
+        "value": "3000",
+        "unit": "units"
+      },
+      "shortage": {
+        "value": "2000",
+        "unit": "units"
+      },
+      "findings": [
+        "Stock revision 2 replaces revision 1.",
+        "Only partial fulfillment is possible; the buyer request remains 5,000 units."
+      ],
+      "evidence": [
+        {
+          "source": {
+            "source_id": "source_certificate_file",
+            "version": 1,
+            "revision_id": "revision_file_1"
+          },
+          "file_id": "file_certificate",
+          "page": 1,
+          "locator": "Issuer and product scope table"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_048",
+    "sequence": 48,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_recheck",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:00Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      }
+    ],
+    "agent": "evidence",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Stock recheck finished.",
+    "data": {
+      "outcome": "Partial candidate reported to the manager."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_049",
+    "sequence": 49,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:05Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "task_dispatched",
+    "status": "planned",
+    "summary": "Manager assigned alternatives search.",
+    "data": {
+      "assignee": "alternatives",
+      "brief": "Find options for the unresolved 2,000 units; propose changes for buyer review.",
+      "deadline": "2026-12-12T09:10:00Z"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_050",
+    "sequence": 50,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:10Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "alternatives",
+    "type": "task_started",
+    "status": "running",
+    "summary": "Alternatives agent started.",
+    "data": {
+      "brief": "Look for permitted offers covering the shortage."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_051",
+    "sequence": 51,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:15Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "alternatives",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Checking alternatives for 2,000 units.",
+    "data": {
+      "call_id": "call_alternatives",
+      "tool": "find_alternatives",
+      "arguments": {
+        "requirement_version": 1,
+        "shortage": {
+          "value": "2000",
+          "unit": "units"
+        }
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_052",
+    "sequence": 52,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:20Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "alternatives",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Nila has 8,000 units at INR 45/unit; certificate evidence is missing.",
+    "data": {
+      "call_id": "call_alternatives",
+      "tool": "find_alternatives",
+      "result_count": 1,
+      "evidence": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_053",
+    "sequence": 53,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:25Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "alternatives",
+    "type": "report",
+    "status": "completed",
+    "summary": "Nila can cover quantity; certificate evidence is required.",
+    "data": {
+      "kind": "sourcing",
+      "conclusion": "alternative_proposed",
+      "requested": {
+        "value": "5000",
+        "unit": "units"
+      },
+      "available": {
+        "value": "8000",
+        "unit": "units"
+      },
+      "shortage": {
+        "value": "0",
+        "unit": "units"
+      },
+      "findings": [
+        "Nila reports 8,000 cotton tote bags at INR 45/unit, enough for 5,000 units.",
+        "Mandatory certificate evidence is missing, so confirmed eligibility is blocked.",
+        "Propose a draft RFQ to Nila requesting 5,000 units and the missing certificate; freight and tax remain unknown. Buyer approval required."
+      ],
+      "evidence": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_054",
+    "sequence": 54,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_alternatives",
+    "parent_task_id": "task_root",
+    "timestamp": "2026-12-12T09:04:30Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_cotton",
+        "version": 2,
+        "revision_id": "revision_cotton_2"
+      },
+      {
+        "source_id": "source_certificate",
+        "version": 1,
+        "revision_id": "revision_certificate_1"
+      },
+      {
+        "source_id": "source_certificate_file",
+        "version": 1,
+        "revision_id": "revision_file_1"
+      },
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "alternatives",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Alternative proposal ready.",
+    "data": {
+      "outcome": "Nila RFQ proposal returned; missing certificate disclosed. No purchase or reservation executed."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_055",
+    "sequence": 55,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:04:35Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "approval_requested",
+    "status": "pending",
+    "summary": "Review the exact draft RFQ proposal.",
+    "data": {
+      "binding": {
+        "approval_id": "approval_2",
+        "buyer_id": "user_buyer",
+        "action": "create_draft_rfq",
+        "payload_hash": "0204cfc522ca61991fe7273037144ea90a6115ff167a2d44d94c57b963d8147c",
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_nila_totes",
+            "version": 1,
+            "revision_id": "revision_nila_totes_1"
+          }
+        ],
+        "expires_at": "2026-12-12T09:20:00Z",
+        "idempotency_key": "draft_key_2",
+        "draft_quantity": {
+          "value": "5000",
+          "unit": "units"
+        },
+        "unresolved_terms": [
+          "Freight and tax unconfirmed.",
+          "Mandatory certificate evidence missing; confirmed eligibility blocked."
+        ]
+      },
+      "proposal": "Prepare a draft RFQ to supplier_nila for 5000 cotton tote bags at INR 45/unit and request the missing mandatory certificate. Freight and tax unconfirmed. Eligibility remains unconfirmed. Do not send."
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_056",
+    "sequence": 56,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:04:40Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "buyer",
+    "type": "approval_granted",
+    "status": "approved",
+    "summary": "Buyer explicitly approved this draft action.",
+    "data": {
+      "binding": {
+        "approval_id": "approval_2",
+        "buyer_id": "user_buyer",
+        "action": "create_draft_rfq",
+        "payload_hash": "0204cfc522ca61991fe7273037144ea90a6115ff167a2d44d94c57b963d8147c",
+        "requirement_version": 1,
+        "source_versions": [
+          {
+            "source_id": "source_nila_totes",
+            "version": 1,
+            "revision_id": "revision_nila_totes_1"
+          }
+        ],
+        "expires_at": "2026-12-12T09:20:00Z",
+        "idempotency_key": "draft_key_2",
+        "draft_quantity": {
+          "value": "5000",
+          "unit": "units"
+        },
+        "unresolved_terms": [
+          "Freight and tax unconfirmed.",
+          "Mandatory certificate evidence missing; confirmed eligibility blocked."
+        ]
+      },
+      "decision": "explicit_buyer_confirmation"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_057",
+    "sequence": 57,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:04:45Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "tool_started",
+    "status": "running",
+    "summary": "Creating the approved draft after version checks.",
+    "data": {
+      "call_id": "call_draft_2",
+      "tool": "create_draft_rfq",
+      "arguments": {
+        "approval_id": "approval_2",
+        "idempotency_key": "draft_key_2"
+      }
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_058",
+    "sequence": 58,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:04:50Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "tool_completed",
+    "status": "completed",
+    "summary": "Approved draft saved.",
+    "data": {
+      "call_id": "call_draft_2",
+      "tool": "create_draft_rfq",
+      "draft_id": "draft_2",
+      "approval_id": "approval_2",
+      "reused": false
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_059",
+    "sequence": 59,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:04:55Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "system",
+    "type": "draft_created",
+    "status": "completed",
+    "summary": "Draft created — not sent.",
+    "data": {
+      "draft_id": "draft_2",
+      "approval_id": "approval_2",
+      "idempotency_key": "draft_key_2",
+      "action": "create_draft_rfq",
+      "delivery_status": "not_sent",
+      "reused": false
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_060",
+    "sequence": 60,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:05:00Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "voice_status",
+    "status": "changed",
+    "summary": "The Nila draft is saved and has not been sent.",
+    "data": {
+      "state": "speaking",
+      "language": "en-IN"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "event_id": "event_061",
+    "sequence": 61,
+    "tenant_id": "tenant_demo",
+    "run_id": "run_demo",
+    "task_id": "task_root",
+    "parent_task_id": null,
+    "timestamp": "2026-12-12T09:05:05Z",
+    "origin": "simulated",
+    "requirement_version": 1,
+    "source_versions": [
+      {
+        "source_id": "source_nila_totes",
+        "version": 1,
+        "revision_id": "revision_nila_totes_1"
+      }
+    ],
+    "agent": "manager",
+    "type": "task_completed",
+    "status": "completed",
+    "summary": "Demonstration finished with an approved Nila RFQ draft.",
+    "data": {
+      "outcome": "5,000-unit RFQ draft saved for Nila with missing certificate and unknown costs disclosed. Nothing sent or reserved."
+    }
+  }
+]

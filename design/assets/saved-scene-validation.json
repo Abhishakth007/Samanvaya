@@ -1,0 +1,15 @@
+{
+  "saved_blend_reopened": true,
+  "root_positions_fixed_all_49_frames": true,
+  "feet_planted_all_49_frames": true,
+  "matching_hand_endpoint": true,
+  "right_hand_travel_units": {
+    "manager": 0.19640577070714155,
+    "supplier": 0.37153021744867354,
+    "evidence": 0.12002186164986788,
+    "alternatives": 0.20185525486881076,
+    "documents": 0.10194053833273932
+  },
+  "render_device": "GPU",
+  "external_image_dependencies": []
+}

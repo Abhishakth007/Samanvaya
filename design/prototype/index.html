@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#173d35">
+  <title>Samanvaya — A little coordination. A lot of possibility.</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to workspace</a>
+  <div class="prototype-bar"><span><i></i> SIMULATED PROTOTYPE</span><span>Local demo · no external actions or microphone access</span></div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#buyer" aria-label="Samanvaya home"><span class="brand-mark">s<span>·</span></span><span>Samanvaya<small>GOOD THINGS, TOGETHER.</small></span></a>
+      <div class="workspace"><span class="workspace-avatar">A</span><div>Atelier Collective<small>Private demo workspace</small></div></div>
+      <p class="nav-label">YOUR WORKSPACE</p>
+      <nav aria-label="Workspace">
+        <a href="#buyer" data-nav="buyer"><span aria-hidden="true">◈</span> Buyer studio <span class="nav-dot"></span></a>
+        <a href="#supplier" data-nav="supplier"><span aria-hidden="true">▤</span> Supplier desk</a>
+        <a href="#templates" data-nav="templates"><span aria-hidden="true">⊞</span> Domain profiles</a>
+        <a href="#history" data-nav="history"><span aria-hidden="true">◷</span> Activity & drafts</a>
+      </nav>
+      <div class="sidebar-note"><span class="tiny-star">✳</span><h3>Many moving parts.<br>One shared direction.</h3><p>Your suppliers’ information.<br>Your team of helpful agents.<br>Your decision, always.</p></div>
+      <div class="sidebar-bottom"><button id="motion-toggle" class="text-button" aria-pressed="false">Ⅱ Pause motion</button><button class="account" data-action="workspace"><span class="avatar">RK</span><span>Riya Kumar<small>Workspace administrator</small></span></button></div>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="detail-dialog" class="drawer" aria-labelledby="dialog-title"></dialog>
+  <dialog id="approval-dialog" aria-labelledby="approval-title"></dialog>
+  <noscript>This interactive prototype needs JavaScript enabled. All demo data stays in this browser tab.</noscript>
+</body>
+</html>

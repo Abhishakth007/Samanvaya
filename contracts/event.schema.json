@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://samanvaya.example/contracts/event-v1",
+  "title": "Public Samanvaya activity event v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v","event_id","seq","run_id","task_id","parent_task_id","workspace_id","type","agent","occurred_at","requirement_version","source_versions","payload"],
+  "properties": {
+    "v": {"const":1},
+    "event_id": {"type":"string","minLength":1},
+    "seq": {"type":"integer","minimum":1},
+    "run_id": {"type":"string","minLength":1},
+    "task_id": {"type":"string","minLength":1},
+    "parent_task_id": {"type":["string","null"]},
+    "workspace_id": {"type":"string","minLength":1},
+    "type": {"enum":["run.created","task.planned","task.started","tool.started","tool.completed","task.reported","task.completed","task.failed","task.superseded","run.completed","run.failed","source.changed","approval.invalidated"]},
+    "agent": {"enum":["manager","supplier","evidence","alternatives","documents"]},
+    "occurred_at": {"type":"string","format":"date-time"},
+    "requirement_version": {"type":"integer","minimum":0},
+    "source_versions": {"type":"object","additionalProperties":{"type":"string","minLength":1}},
+    "payload": {
+      "type":"object","additionalProperties":false,
+      "properties": {
+        "summary":{"type":"string","maxLength":1000},
+        "tool_name":{"type":"string","maxLength":100},
+        "call_id":{"type":"string","maxLength":150},
+        "recipient_task_id":{"type":"string","maxLength":150},
+        "source_ids":{"type":"array","items":{"type":"string"}},
+        "error_code":{"type":"string","maxLength":100}
+      },
+      "required":["summary"]
+    }
+  }
+}

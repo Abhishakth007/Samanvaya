@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Samanvaya · Robot motion study</title>
+<style>
+  :root {color-scheme:light;font:16px/1.5 "Segoe UI",sans-serif;color:#173d35;background:#f7f8f2}
+  body {max-width:1120px;margin:40px auto;padding:0 24px}
+  h1 {font-size:32px;letter-spacing:-1px;margin:4px 0 12px;font-weight:650}
+  .eyebrow {font-size:12px;letter-spacing:.16em;text-transform:uppercase}
+  p {max-width:76ch}
+  .stage {background:#dcebe3;border:1px solid #cadbd0;border-radius:24px;overflow:hidden;margin:28px 0 20px}
+  canvas {display:block;width:100%;height:auto}
+  .roles {display:grid;grid-template-columns:repeat(5,1fr);text-align:center;padding:0 12px 22px;font-size:13px;gap:10px}
+  .roles b {display:block;font-size:14px}
+  .controls {display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  button {min-width:100px;min-height:44px;padding:8px 20px;background:#176653;color:#fff;border:0;border-radius:12px;font:inherit;cursor:pointer;transition:background-color 150ms}
+  button:hover {background:#114c3e}
+  button:disabled {background:#d2ddd5;color:#456256;cursor:default}
+  :focus-visible {outline:3px solid #86611c;outline-offset:4px}
+  input {accent-color:#176653;min-height:44px;width:220px;vertical-align:middle}
+  .note {font-size:13px;color:#486359;margin-top:24px}
+  a {color:#176653}
+  @media(max-width:650px){body{margin:24px auto;padding:0 14px}.roles{font-size:10px;gap:4px}.roles b{font-size:11px}h1{font-size:27px}}
+</style>
+<div class="eyebrow">Samanvaya / Agent atelier / Local render</div>
+<h1>A small team with a little personality.</h1>
+<p>Two seconds of shoulder, elbow and head animation. The senior manager delegates;
+the specialists wave, acknowledge, compare and present.</p>
+<div class="stage">
+  <canvas id="stage" width="960" height="360" role="img" aria-label="Five rounded robots: cream senior manager, green supplier, blue evidence, coral alternatives, and lilac documents."></canvas>
+  <div class="roles"><div><b>Manager</b>Delegate</div><div><b>Supplier</b>Wave</div><div><b>Evidence</b>Acknowledge</div><div><b>Alternatives</b>Compare</div><div><b>Documents</b>Present</div></div>
+</div>
+<div class="controls">
+  <button id="toggle" disabled>Loading…</button>
+  <label>Frame <input id="seek" aria-label="Animation frame" type="range" min="0" max="23" value="0"></label>
+  <span id="status" role="status">Loading local sprite…</span>
+</div>
+<p class="note">Illustrative motion study; no supplier data or live work is represented.
+Motion plays once, then rests. Reduced-motion preferences show a static pose.
+<a href="team.png">Static team PNG</a> · <a href="team-motion.webp">Animated WebP</a> ·
+<a href="samanvaya-bots.blend">Editable Blender scene</a></p>
+<script>
+const query = new URLSearchParams(location.search);
+const preference = matchMedia('(prefers-reduced-motion: reduce)');
+const canvas = document.querySelector('#stage');
+const context = canvas.getContext('2d');
+const button = document.querySelector('#toggle');
+const seek = document.querySelector('#seek');
+const status = document.querySelector('#status');
+const atlas = new Image();
+let ready = false, playing = false, current = 0, start = 0, request = 0;
+const reduced = () => query.get('reduce') === '1' || preference.matches;
+function draw(frame) {
+  current = Math.max(0, Math.min(23, frame));
+  context.clearRect(0, 0, 960, 360);
+  context.drawImage(atlas, (current % 4) * 960, Math.floor(current / 4) * 360,
+                    960, 360, 0, 0, 960, 360);
+  seek.value = current;
+  canvas.dataset.frame = current;
+}
+function pause(message = 'Paused') {
+  cancelAnimationFrame(request);
+  playing = false;
+  button.textContent = 'Play';
+  status.textContent = message;
+}
+function tick(now) {
+  if (!playing || reduced()) return;
+  const elapsed = now - start;
+  if (elapsed >= 2000) { draw(0); pause('Complete · resting pose'); return; }
+  draw(Math.floor(elapsed * 12 / 1000));
+  request = requestAnimationFrame(tick);
+}
+function play() {
+  if (!ready || reduced()) return;
+  playing = true;
+  button.textContent = 'Pause';
+  status.textContent = 'Playing · 2-second gesture study';
+  start = performance.now() - current * 1000 / 12;
+  request = requestAnimationFrame(tick);
+}
+function applyPreference() {
+  if (!ready) return;
+  pause();
+  button.disabled = seek.disabled = reduced();
+  if (reduced()) {
+    draw(0); button.textContent = 'Static pose';
+    status.textContent = 'Reduced motion · static pose';
+  } else {
+    status.textContent = 'Ready · motion is optional';
+  }
+  canvas.dataset.reduced = String(reduced());
+}
+atlas.onload = () => {
+  ready = true; draw(0); applyPreference();
+  if (!reduced() && query.has('t')) {
+    const seconds = Number(query.get('t'));
+    draw(Math.floor((Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * 12) % 24);
+    pause('Frozen preview');
+  } else if (!reduced()) { play(); }
+  window.__ready = true;
+};
+atlas.onerror = () => { status.textContent = 'Sprite unavailable; open the static PNG link below.'; };
+button.addEventListener('click', () => playing ? pause() : play());
+seek.addEventListener('input', () => { if (!reduced()) { pause('Scrubbing pose'); draw(Number(seek.value)); } });
+preference.addEventListener('change', applyPreference);
+document.addEventListener('visibilitychange', () => { if (document.hidden && playing) pause(); });
+atlas.src = 'team-motion-sprite.png';
+</script>
+</html>

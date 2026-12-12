@@ -1,0 +1,46 @@
+# The submitter/trigger MUST select sam-build with --service-account.
+# GitHub Actions has no Google credentials. Every Cloud Build repeats both tests.
+steps:
+  - id: test-and-build
+    name: gcr.io/cloud-builders/docker@sha256:4af50b51722e82fc3455448de14935a8d9086d4df84260c51cc9ff98f3b4f72d
+    env: ['DOCKER_BUILDKIT=1']
+    args:
+      - build
+      - --platform=linux/amd64
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID
+      - .
+  - id: push
+    name: gcr.io/cloud-builders/docker@sha256:4af50b51722e82fc3455448de14935a8d9086d4df84260c51cc9ff98f3b4f72d
+    args: ['push', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID']
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/google-cloud-cli:550.0.0-slim@sha256:1fb5c5859674c0ed13d552d229201b488acc37b4064061d6c55ea001c6978cf4
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --project=$PROJECT_ID
+      - --region=${_REGION}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID
+      - --service-account=sam-runtime@$PROJECT_ID.iam.gserviceaccount.com
+      - --platform=managed
+      - --port=8080
+      - --min=0
+      - --max=2
+      - --min-instances=0
+      - --max-instances=2
+      - --cpu=1
+      - --memory=512Mi
+      - --concurrency=8
+      - --timeout=300
+      - --cpu-throttling
+      - --update-env-vars=WEB_DIST_DIR=/app/web,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,EVIDENCE_BUCKET=${_EVIDENCE_BUCKET},FIRESTORE_DATABASE=(default)
+      - --labels=build-id=$BUILD_ID
+      - --quiet
+      # Intentionally no IAM/public-access flags. New services default to private.
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1200s
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID
+# Deliberately no project/region defaults; scripts supply the selected configuration.

@@ -1,0 +1,17 @@
+**
+!apps/
+!apps/web/
+!apps/web/**
+!apps/api/
+!apps/api/**
+!contracts/
+!contracts/**
+!Dockerfile
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.env
+**/.env.*
+!**/.env.example
