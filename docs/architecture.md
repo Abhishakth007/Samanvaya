@@ -33,6 +33,8 @@ The intended manager coordinates supplier search, evidence checks and alternativ
 
 Python coordinates tasks within each run. The Google Gen AI SDK connects to Gemini for language, document and live audio capabilities. ADK and MCP remain optional extensions. Deterministic application code checks quantities, prices, evidence requirements and source versions. Models return proposals, never purchase authorization.
 
+The direct SDK choice and model authority boundary are recorded in [ADR 0001](decisions/0001-gemini-integration-boundary.md).
+
 The exact model, SDK versions and model location must be validated in the deployment project before enabling paid calls. Documented capabilities are not proof of project access or application correctness.
 
 ## Data and provenance

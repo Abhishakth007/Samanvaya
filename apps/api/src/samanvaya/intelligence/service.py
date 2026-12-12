@@ -1,8 +1,6 @@
 """Run-local sourcing tasks and supplier review suggestions over authorized ports."""
 
 import asyncio
-import json
-import os
 import re
 import unicodedata
 from collections import Counter
@@ -14,6 +12,7 @@ from io import BytesIO
 from typing import Literal, NotRequired, cast
 from uuid import uuid4
 
+from .adapters.gemini import VertexGemini
 from ..product.ports import (
     DocumentContent, ExtractionDraft, Offer, RequestContext, Requirement,
     SourcingProposal, ToolGateway,
@@ -32,45 +31,6 @@ class _CatalogueOffer(Offer):
     evidence_revisions: NotRequired[dict[str, str]]
     workspace_id: NotRequired[str]
     status: NotRequired[str]
-
-
-@dataclass(frozen=True)
-class _Vertex:
-    project: str
-    location: str
-    model: str
-
-    @classmethod
-    def configured(cls):
-        settings = [os.getenv(k, "").strip() for k in
-                    ("GOOGLE_CLOUD_PROJECT", "MODEL_LOCATION", "TEXT_MODEL")]
-        return cls(*settings) if all(settings) else None
-
-    async def generate(self, instruction: str, data: str | DocumentContent, schema: dict):
-        from google import genai
-        from google.genai import types
-
-        document = isinstance(data, DocumentContent)
-        seconds = 40 if document else 8
-        content = (types.Part.from_bytes(data=data.content, mime_type=data.media_type)
-                   if document else data)
-        options = types.HttpOptions(
-            api_version="v1", timeout=seconds * 1000,
-            retry_options=types.HttpRetryOptions(attempts=1),
-        )
-        async with asyncio.timeout(seconds):
-            async with genai.Client(
-                vertexai=True, project=self.project, location=self.location, http_options=options
-            ).aio as client:
-                response = await client.models.generate_content(
-                    model=self.model, contents=content,
-                    config=types.GenerateContentConfig(
-                        system_instruction=instruction, temperature=0,
-                        max_output_tokens=4096 if document else 1024,
-                        response_mime_type="application/json", response_json_schema=schema,
-                    ),
-                )
-                return json.loads(response.text)
 
 
 _DOCUMENT_KEYS = (
@@ -355,7 +315,7 @@ class _Run:
     async def interpret(self) -> set[str]:
         query = self.req["product_query"]
         terms = _terms(query)
-        vertex = _Vertex.configured()
+        vertex = VertexGemini.configured()
         if not vertex:
             return terms
 
@@ -544,7 +504,7 @@ class AgentServiceImpl:
     ) -> ExtractionDraft:
         if profile_version != 1:
             raise ValueError("Unsupported profile version")
-        vertex = _Vertex.configured()
+        vertex = VertexGemini.configured()
         if not vertex:
             raise RuntimeError("Extraction is unavailable. Enter fields manually.")
         async with asyncio.timeout(55):
