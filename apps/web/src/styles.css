@@ -13,11 +13,10 @@
 .sam-body{padding-top:32px;padding-bottom:64px}
 .sam-login{display:grid;grid-template-columns:1.25fr 1fr;min-height:100dvh;background:white}
 .sam-story{display:grid;align-content:center;gap:clamp(20px,3.8vh,42px);padding:5vh 6vw;background:#e5efe9;color:#113e35;min-width:0}
-.sam-lead h1{font-family:Georgia,serif;font-weight:400;letter-spacing:-.05em;font-size:clamp(36px,3.7vw,70px);line-height:1.04;margin:0}
-.sam-lead h1 span{color:#d7893b}
-.sam-lead p{max-width:505px;font-size:16px;line-height:1.52;color:#355c52;margin:14px 0 0}
-.sam-story .sw-shell{border-radius:22px;overflow:hidden;box-shadow:0 18px 34px -18px #0d453867}
-.sam-story :is(.sam-lead,.sw-shell,.sam-brand){width:100%;max-width:710px;justify-self:center}
+.sam-headline{font-family:Georgia,serif;font-weight:400;letter-spacing:-.05em;font-size:clamp(36px,3.7vw,70px);line-height:1.04;margin:0;text-wrap:balance}
+.sam-headline span{color:#d7893b}
+.sam-headline+p{max-width:460px;font-size:16px;line-height:1.52;color:#355c52;margin:14px 0 0}
+.sam-story :is(.sam-lead,.sam-brand){width:100%;max-width:710px;justify-self:center}
 .sam-entry,.sam-loading{display:grid;place-items:center;padding:32px}
 .sam-loading{align-content:center;min-height:85vh;gap:10px;overflow-wrap:anywhere}
 .sam-form{width:100%;max-width:390px;display:grid;gap:19px;align-content:start;overflow-wrap:anywhere;min-width:0}
@@ -44,9 +43,7 @@
 .sam-company{order:2;width:100%;max-width:none}.sam-bar button{margin-left:auto}
 .sam-body{padding:20px 16px 44px}
 .sam-login{grid-template-columns:minmax(0,1fr);align-content:start}
-.sam-story{display:contents}
-.sam-story .sam-brand{padding:20px 24px;grid-row:1}
+.sam-story{display:block;background:white;padding:20px 24px}
 .sam-lead{display:none}
-.sam-story .sw-shell{grid-row:3;width:calc(100% - 28px);margin-bottom:22px}
-.sam-entry{grid-row:2;padding:16px 26px 32px}.sam-grid .sam-form{padding:18px}
+.sam-entry{padding:16px 26px 32px}.sam-grid .sam-form{padding:18px}
 }

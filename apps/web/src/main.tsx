@@ -4,8 +4,6 @@ import {createUserWithEmailAndPassword,sendEmailVerification,sendPasswordResetEm
 import {connect,api,me,type Session} from './api'
 import {accountError,authFailure,restoreWorkspace,saveAndRefresh,type Mode} from './account'
 import './styles.css'
-import SwarmStage from './SwarmStage'
-import {sample} from './sample'
 import Buyer from './Buyer'
 import Supplier from './Supplier'
 
@@ -18,14 +16,6 @@ function Login({auth,ready}:{auth:Auth,ready:()=>void}){
   const [busy,setBusy]=useState(false)
   const generation=useRef(0)
   const heading=useRef<HTMLHeadingElement>(null)
-  const [compact,setCompact]=useState(()=>matchMedia('(max-width:850px)').matches)
-
-  useEffect(()=>{
-    const media=matchMedia('(max-width:850px)')
-    const resize=()=>setCompact(media.matches)
-    media.addEventListener('change',resize)
-    return ()=>media.removeEventListener('change',resize)
-  },[])
   useEffect(()=>{if(generation.current)heading.current?.focus()},[mode])
 
   function change(next:Mode){
@@ -89,9 +79,15 @@ function Login({auth,ready}:{auth:Auth,ready:()=>void}){
     finally{setBusy(false)}
   }
 
-  const FormHeading=compact?'h1':'h2'
-  const entry=<div key="entry" className="sam-entry"><form className="sam-form" onSubmit={submit}>
-    <FormHeading ref={heading} tabIndex={-1}>{{login:'Welcome back',signup:'Create your workspace',verify:'Check your inbox',reset:'Reset your password'}[mode]}</FormHeading>
+  return <main className="sam-login">
+    <div className="sam-story"><Brand/>
+      <div className="sam-lead">
+        <p className="sam-headline">Meet your sourcing team<span>.</span></p>
+        <p>Compare supplier offers, check stock and review supporting documents in one workspace.</p>
+      </div>
+    </div>
+    <div className="sam-entry"><form className="sam-form" onSubmit={submit}>
+    <h1 ref={heading} tabIndex={-1}>{{login:'Welcome back',signup:'Create your workspace',verify:'Check your inbox',reset:'Reset your password'}[mode]}</h1>
     <p>{mode==='verify'?'Verify '+email+' using your email link, then return here to continue.':mode==='signup'?'Your workspace starts private. You can add buyers and suppliers later.':mode==='reset'?'Enter the email address for your account.':'Sign in to your sourcing workspace.'}</p>
     {mode!=='verify'&&<label>Email address<input type="email" required readOnly={busy} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@company.com"/></label>}
     {(mode==='login'||mode==='signup')&&<label>Password<input type="password" required readOnly={busy} minLength={mode==='signup'?10:1} autoComplete={mode==='login'?'current-password':'new-password'} value={password} onChange={e=>setPassword(e.target.value)} placeholder={mode==='signup'?'At least 10 characters':'Enter your password'}/></label>}
@@ -100,12 +96,7 @@ function Login({auth,ready}:{auth:Auth,ready:()=>void}){
     {mode==='verify'&&<button type="button" disabled={busy} className="sam-link" onClick={resend}>Resend verification email</button>}
     {mode==='login'?<div className="sam-links"><button type="button" onClick={()=>change('signup')}>Create account</button><button type="button" onClick={()=>change('reset')}>Forgot password?</button></div>:<button type="button" disabled={busy&&mode==='verify'} className="sam-link" onClick={back}>Back to sign in</button>}
   </form></div>
-  const story=<div key="story" className="sam-story"><Brand/>
-    <div className="sam-lead"><h1>Meet your sourcing team<span>.</span></h1>
-    <p>Watch the manager assign checks, compare offers and trace each answer to supplier records.</p></div>
-    <SwarmStage events={sample} sample/>
-  </div>
-  return <main className="sam-login">{compact?[entry,story]:[story,entry]}</main>
+  </main>
 }
 
 type Member={uid:string,roles:string[],supplier_ids:string[]}

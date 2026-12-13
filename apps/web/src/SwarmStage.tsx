@@ -76,24 +76,23 @@ function Theatre({ events, cursor, paused }: {events: Signal[]; cursor: number; 
   </div>;
 }
 
-type Props = { events: Signal[]; sample?: boolean; running?: boolean; complete?: boolean;
+type Props = { events: Signal[]; running?: boolean; complete?: boolean;
   onStep?: (index: number) => void };
-export default function SwarmStage({events, sample, running, complete, onStep}: Props) {
+export default function SwarmStage({events, running, complete, onStep}: Props) {
   const reduced = useReducedMotion();
-  const [index, setIndex] = useState(sample ? -1 : 0);
+  const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [manual, setManual] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const last = events.length - 1;
-  const cursor = reduced && !manual && !sample ? last : Math.min(index, last);
+  const cursor = reduced && !manual ? last : Math.min(index, last);
   const e = events[cursor];
-  const waiting = sample && cursor === -1;
   const terminal = events.some(step => step.type === 'run.failed' || step.type === 'run.completed');
-  const ended = !waiting && cursor === last && (!!sample || terminal || (!running && !!e));
-  const lagging = !sample && cursor < last;
-  const playing = !paused && !waiting && !ended;
+  const ended = cursor === last && (terminal || (!running && !!e));
+  const lagging = cursor < last;
+  const playing = !paused && !ended;
   const caption = e?.payload.summary;
   useEffect(() => { onStep?.(cursor); }, [onStep, cursor]);
   const hasNext = cursor < last;
@@ -111,7 +110,7 @@ export default function SwarmStage({events, sample, running, complete, onStep}: 
   }, [expanded]);
   function toggle() {
     setManual(true);
-    if (waiting || ended) {
+    if (ended) {
       setIndex(0);
       setPaused(false);
     } else {
@@ -119,11 +118,11 @@ export default function SwarmStage({events, sample, running, complete, onStep}: 
       setPaused(!paused);
     }
   }
-  const mode = sample ? 'Sample search' : !events.length ? (running?'Connecting':'Ready') :
+  const mode = !events.length ? (running?'Connecting':'Ready') :
     paused && !ended ? 'Paused' : lagging ? (complete || terminal?'Replay':'Playback') :
       terminal ? events[last].type === 'run.completed' ? 'Complete' : 'Stopped' :
         running ? 'Live' : 'Last update';
-  const button = waiting ? 'Play sample' : ended ? 'Replay' : paused ? 'Resume' : 'Pause';
+  const button = ended ? 'Replay' : paused ? 'Resume' : 'Pause';
   const pane = <div className={'sw-stage'+(paused?' sw-paused':'')} data-testid="swarm-stage">
     <div className="sw-head">
       <div><Mark name="network"/>Sourcing team</div>
@@ -134,11 +133,11 @@ export default function SwarmStage({events, sample, running, complete, onStep}: 
     <Theatre events={events} cursor={cursor} paused={paused && !ended}/>
     <div className="sw-caption">
       <div className="sw-label">
-        {e ? title(e) : sample ? 'Watch a sample search' : running ? 'Preparing your search' : 'Ready for your request'}
+        {e ? title(e) : running ? 'Preparing your search' : 'Ready for your request'}
         {e?.payload.tool_name && <code>{e.payload.tool_name}</code>}
       </div>
-      <div className="sw-summary" aria-live={sample ? 'polite' : 'off'}>{caption || (sample ? 'Follow a steel cable request from the supplier catalogue to a checked offer.' :
-        running ? 'Waiting for the first update…' : 'The manager will assign checks for stock, evidence and pricing.')}</div>
+      <div className="sw-summary">{caption || (running ? 'Waiting for the first update…' :
+        'The manager will assign checks for stock, evidence and pricing.')}</div>
     </div>
     {events.length > 0 && <div className="sw-controls">
       <button type="button" onClick={toggle} aria-label={button} data-testid="swarm-play">
