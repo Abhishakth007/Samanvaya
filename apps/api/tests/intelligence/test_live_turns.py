@@ -12,6 +12,33 @@ from samanvaya.intelligence.live_tools import LiveTools
 from samanvaya.product.ports import RequestContext
 
 
+def test_speech_pause_keeps_request_context_without_reusing_approval(monkeypatch):
+    async def run():
+        ws = AsyncMock()
+        scope = LiveScope("buyer", ws.send_json, streaming=True)
+        scope.hear("Compare 1121 rice suppliers in Pune")
+        scope.interrupt()
+        scope.hear("By December 21")
+        scope.interrupt()
+        scope.hear("Use the general profile in INR")
+        check = AsyncMock(side_effect=[Decision.ALLOW, Decision.DENY])
+        monkeypatch.setattr(live_scope, "check_scope", check)
+        assert await scope.permits({"tools": [{"name": "search_offers"}]})
+        assert "1121 rice" in check.await_args.args[1]
+        assert "December 21" in check.await_args.args[1]
+        assert check.await_args.args[2] == "Use the general profile in INR"
+        scope.on_result()(SimpleNamespace(response={"status": "completed", "offers": []}))
+        await scope.part(ws, "An unrelated football match", b"xx", True)
+        await scope.release(ws, True)
+        assert "supplier offers" in check.await_args.args[1]
+        ws.send_bytes.assert_not_awaited()
+        assert ws.send_json.await_args.args[0]["redirect"]
+        assert not scope.fragments
+        await scope.typed("I want to find coffee")
+        assert not scope.fragments
+    asyncio.run(run())
+
+
 def test_explicit_override_is_not_forwarded_into_the_next_listing():
     async def run():
         emit = AsyncMock()
