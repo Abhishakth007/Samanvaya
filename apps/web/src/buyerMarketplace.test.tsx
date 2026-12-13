@@ -21,6 +21,17 @@ const global: Offer = {
 const now = Date.parse('2026-12-13T00:00:00Z');
 
 describe('Buyer marketplace', () => {
+  it('shows stated coverage and the destination estimate separately from local timing', () => {
+    const offer: Offer = { ...global, attributes: { ...global.attributes, origin_city: 'Pune',
+      origin_country: 'India', interstate: 'yes', interstate_days: '5', international: 'no' },
+      delivery_route: 'interstate', delivery_status: 'estimated', delivery_days: 5 };
+    const html = renderToStaticMarkup(<OfferInfo session={session} offer={offer} />);
+    expect(html).toContain('Pune, India');
+    expect(html).toContain('5 days · interstate estimate');
+    expect(html).toContain('International · unavailable');
+    expect(html).not.toMatch(/private@example|3 days lead time/);
+  });
+
   it('combines both sources, excluding own, duplicate and expired offers', () => {
     const offers = [local, global, { ...local, offer_id: 'own-rice', supplier_id: 'own' },
       { ...local, offer_id: 'expired', expires_at: new Date(now).toISOString() }, global];

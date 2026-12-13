@@ -22,6 +22,9 @@ export type Offer = {
   currency: string;
   attributes: Record<string, string>;
   lead_days: number | null;
+  delivery_route?: 'local' | 'interstate' | 'international' | 'unknown';
+  delivery_status?: 'unconfirmed' | 'estimated' | 'unsupported';
+  delivery_days?: number | null;
   source_revision: string;
   observed_at: string | null;
   received_at?: string | null;
@@ -259,6 +262,34 @@ function OfferSource({ offer }: { offer: Source }) {
   </span>;
 }
 
+function deliveryLabel(o: Pick<Offer, 'lead_days' | 'delivery_status' | 'delivery_days' | 'delivery_route'>) {
+  if (o.delivery_status === 'unsupported') return 'Outside delivery area';
+  if (o.delivery_status === 'unconfirmed') return 'Delivery to destination unconfirmed';
+  if (o.delivery_status === 'estimated' && o.delivery_days != null) {
+    return `${o.delivery_days} ${o.delivery_days === 1 ? 'day' : 'days'} · ${o.delivery_route} estimate`;
+  }
+  return leadTime(o.lead_days);
+}
+
+function Coverage({ attributes: a }: { attributes?: Offer['attributes'] }) {
+  if (!a) return null;
+  const origin = [a.origin_city, a.origin_state, a.origin_country].filter(Boolean).join(', ');
+  if (!origin && !a.interstate && !a.international) return null;
+  const route = (key: 'interstate' | 'international') => {
+    if (a[key] === 'no') return 'unavailable';
+    if (a[key] !== 'yes') return 'unconfirmed';
+    const days = a[key + '_days'];
+    return days ? days + (days === '1' ? ' day' : ' days') : 'timing unconfirmed';
+  };
+  return <span className="by-coverage">
+    {origin && <span>Ships from {origin}</span>}
+    <span>Interstate · {route('interstate')}</span>
+    <span>International · {route('international')}
+      {a.international === 'yes' && a.export_countries && (a.export_countries === 'all'
+        ? ' worldwide' : ' to ' + a.export_countries)}</span>
+  </span>;
+}
+
 function leadTime(days: number | null) {
   return days == null ? 'Lead time unknown' : days + (days === 1 ? ' day' : ' days') + ' lead time';
 }
@@ -331,6 +362,7 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
           </span>
           <span className="by-origin"><OfferSource offer={o} />{o.supplier_name}</span>
           <span className="by-terms">{quantityLabel(o)} available · {leadTime(o.lead_days)} · {o.profile_id}</span>
+          <Coverage attributes={o.attributes} />
           <span className="by-product-foot">
             <small>{o.expires_at ? 'Expires ' + dateTime(o.expires_at) : 'Published ' + dateTime(o.published_at)}</small>
             <span>Use in request <Icon name="arrow" /></span>
@@ -488,9 +520,10 @@ export function OfferInfo({ session, offer: o, expanded = false, versions = o.ev
     </div>
     <div className="by-terms">
       <span>{quantityLabel(o)} available</span>
-      <span>{leadTime(o.lead_days)}</span>
+      <span>{deliveryLabel(o)}</span>
       <span>{o.observed_at ? 'Observed ' + dateTime(o.observed_at) : 'Observation date unknown'}</span>
     </div>
+    <Coverage attributes={o.attributes} />
     <details className="by-source" open={expanded}>
       <summary>Supplier record · {global ? 'Documents private' : evidence.length ? evidence.length + ' attached' : 'No evidence'}</summary>
       <dl className="by-facts">
@@ -655,9 +688,10 @@ export function CatalogueResults({ lookup, select }: {
       </div>
       <div className="by-terms">
         <span>{quantityLabel(o)} available</span>
-        <span>{leadTime(o.lead_days)}</span>
+        <span>{deliveryLabel(o)}</span>
         <span>{isGlobal(o) ? 'Documents private' : o.evidence_count ? o.evidence_count + ' attached' : 'No evidence'}</span>
       </div>
+      <Coverage attributes={o.attributes} />
       <small>{o.profile_id}{!isGlobal(o) && ' · Supplier revision ' + o.source_revision}</small>
       {select && <button className="by-link" onClick={() => select(o)}>Use in request <Icon name="arrow" /></button>}
     </div>)}

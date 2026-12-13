@@ -13,9 +13,13 @@ from samanvaya.product.store import store
 from samanvaya.product.supplier_conversation import SupplierConversation, declaration, instructions
 
 SUPPLIER = RequestContext("uid1", "workspace1", frozenset({"supplier"}), frozenset({"mill"}))
+LOCAL = {
+    "origin_city": "Karnal", "origin_state": "Haryana", "origin_country": "India",
+    "interstate": "no", "international": "no",
+}
 LISTING = {
     "supplier_name": "River Mill", "product_name": "Basmati Rice", "quantity": "100",
-    "unit": "KG", "price": "100.00", "currency": "INR", "lead_days": "7",
+    "unit": "KG", "price": "100.00", "currency": "INR", "lead_days": "7", **LOCAL,
 }
 
 
@@ -50,7 +54,10 @@ def test_only_incremental_listing_tool_is_declared():
     assert function.name == "fill_listing"
     assert not function.parameters.required
     props = function.parameters.properties
-    assert set(props) == set(LISTING) | {"profile_id", "expires_on"}
+    assert set(props) == set(LISTING) | {
+        "profile_id", "expires_on", "interstate_days", "international_days", "export_countries",
+    }
+    assert set(props["interstate"].enum) == set(props["international"].enum) == {"yes", "no"}
     assert all(prop.type == types.Type.STRING for prop in props.values())
     assert set(props["profile_id"].enum) == {"general", "food", "textiles"}
     prompt = instructions().lower()
@@ -61,12 +68,15 @@ def test_snapshots_only_contain_stated_fields_and_corrections(draft):
     call, events = draft
     partial = call(product_name="Basmati Rice", quantity="100", unit="KG")
     assert partial["status"] == "needs_input"
-    assert partial["missing"] == ["supplier_name", "price", "currency", "lead_days"]
+    assert partial["missing"] == [
+        "supplier_name", "price", "currency", "origin_city", "origin_state", "origin_country",
+        "lead_days", "interstate", "international",
+    ]
     assert events[0] == {
         "type": "supplier_draft", "fields": {"product_name": "Basmati Rice", "quantity": "100", "unit": "KG"},
         "missing": partial["missing"], "summary": partial["summary"],
     }
-    ready = call(supplier_name=" River Mill ", price="100.00", currency="inr", lead_days="7")
+    ready = call(supplier_name=" River Mill ", price="100.00", currency="inr", lead_days="7", **LOCAL)
     assert ready["status"] == "ready_for_review"
     assert not ready["missing"] and not ready["invalid"]
     assert events[-1]["fields"] == LISTING

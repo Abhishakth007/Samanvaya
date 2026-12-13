@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+from .delivery import DELIVERY_KEYS
+
 # Only these spellings are interchangeable. Never case-fold arbitrary SI symbols.
 _ALIASES = {"KG": "kg", "L": "l", "M": "m", "GSM": "gsm"}
 _UNITS = set("m cm mm nm km ft in g kg mg Mg μg l ml mL ML cl gsm oz lb W mW MW kW V A Hz Pa °C °F".split())
@@ -105,6 +107,9 @@ def matches_product(offer: dict, terms: list[str]) -> bool:
     dimensions = set(_DIMENSIONS)
     compositions = _composition(name)
     for key, value in offer.get("attributes", {}).items():
+        # Shipping origins, country lists and transit times are not product specifications.
+        if key in DELIVERY_KEYS:
+            continue
         label, words = _tokens(key), _tokens(value)
         if not words or not label:
             continue

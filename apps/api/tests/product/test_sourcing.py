@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
 from samanvaya.main import create_app
-from samanvaya.product import access, sourcing
+from samanvaya.product import access, marketplace, sourcing, trade_policy
 from samanvaya.product.ports import RequestContext
 from samanvaya.product.store import store
 
@@ -499,3 +499,93 @@ def test_read_back_latest_owned_request_after_uncertain_edit(client):
     assert current.json()["requirement_version"] == 2
     store.put("local", "requests", req["request_id"], {"uid": "other", "requirement": req})
     assert client.get(path).status_code == 404
+
+
+ROUTES = {
+    "origin_city": "Surat", "origin_state": "Gujarat", "origin_country": "India",
+    "interstate": "yes", "interstate_days": "5", "international": "yes",
+    "export_countries": "Nepal, UAE", "international_days": "9",
+}
+
+
+@pytest.mark.parametrize("destination,route,days", [
+    ("Surat", "local", 2), ("Ahmedabad, Gujarat, India", "local", 2),
+    ("Pune", "interstate", 5), ("Pune, Maharashtra, INDIA", "interstate", 5),
+    ("Dubai, United Arab Emirates", "international", 9),
+    ("Kathmandu, Nepal", "international", 9),
+    ("India", "unknown", None), ("Unknown city", "unknown", None),
+])
+def test_supplier_delivery_estimate_is_bound_to_destination(client, destination, route, days):
+    seed(attributes=ROUTES)
+    _, _, snapshot = review(client, destination=destination)
+    row = snapshot["offer"]
+    assert row["lead_days"] == 2 and row["attributes"] == ROUTES
+    assert (row["delivery_route"], row["delivery_days"]) == (route, days)
+    assert row["delivery_status"] == ("estimated" if days is not None else "unconfirmed")
+
+
+def test_deadline_and_ranking_use_route_days_and_recheck_at_approval(client):
+    seed(attributes=ROUTES, lead_days=1)
+    path, data, _ = review(client)
+    seed(offer_id="faster", attributes={**ROUTES, "interstate_days": "3"}, lead_days=15)
+    assert search(client)["candidate_offer_ids"] == ["faster", OFFER]
+    deadline = (datetime.now(UTC).date() + timedelta(days=4)).isoformat()
+    assert search(client, deadline=deadline)["candidate_offer_ids"] == ["faster"]
+    seed(attributes={**ROUTES, "interstate": "no"}, lead_days=1)
+    assert client.post(BASE + path, json=data).status_code == 409
+    assert search(client)["candidate_offer_ids"] == ["faster"]
+    assert not store.list("local", "drafts")
+
+
+def test_marketplace_delivery_and_withdrawal_rechecked_without_private_facts(client):
+    remote = seed(status="draft", marketplace=True, listed_by="seller",
+                  attributes={**ROUTES, "contact": "private", "batch": "hidden"})
+    store.atomic("other", lambda tx: marketplace.sync(tx, {**remote, "status": "published"}))
+    assert not search(client, destination="London, UK")["offers"]
+    result = search(client, destination="Dubai, UAE")
+    row, = result["offers"]
+    assert row["marketplace"] and row["attributes"] == ROUTES and row["delivery_days"] == 9
+    assert "private" not in json.dumps(result)
+    store.atomic("other", lambda tx: marketplace.sync(tx, {
+        **remote, "status": "published", "attributes": {**ROUTES, "international": "no"},
+    }))
+    assert client.post(BASE + "/approvals", json={
+        "run_id": result["run_id"], "offer_id": row["offer_id"],
+    }).status_code == 409
+
+
+def test_unknown_and_all_country_coverage_are_distinct_from_product_claims(client):
+    seed(attributes={**ROUTES, "export_countries": "all"})
+    assert search(client, destination="London, UK")["offers"][0]["delivery_days"] == 9
+    assert not search(client, product_query="Steel cable Gujarat")["offers"]
+    seed(attributes={**ROUTES, "international_days": "soon"})
+    result = search(client, destination="Dubai, UAE")
+    assert result["offers"][0]["delivery_days"] is None
+    assert "unconfirmed" in result["public_summary"]
+    seed()
+    assert "unconfirmed" in search(client)["public_summary"]
+
+
+@pytest.mark.parametrize("product", ["humans", "kids", "weapons"])
+def test_prohibited_requests_rejected_on_create_and_edit(client, product):
+    body = brief(product_query=product)
+    response = client.post(BASE + "/requests", json=body)
+    assert response.status_code == 422 and response.json()["error"]["message"] == trade_policy.REFUSAL
+    assert not store.list("local", "requests")
+    req, _ = plan(client)
+    path = BASE + "/requests/" + req["request_id"]
+    assert client.patch(path, json={**body, "expected_version": 1}).status_code == 422
+    assert client.get(path).json() == req
+
+
+def test_historical_prohibited_offers_and_drafts_are_inaccessible(client, monkeypatch):
+    seed(product_name="Steel cable weapons")
+    assert not search(client)["offers"]
+    seed(attributes={"description": "weapons"})
+    assert not search(client)["offers"]
+    seed()
+    path, data, _ = review(client)
+    post(client, path, **data)
+    monkeypatch.setattr(trade_policy, "prohibited_trade", lambda name: name == "Steel cable")
+    assert client.get(BASE + "/drafts").json() == []
+    assert client.post(BASE + path, json=data).status_code == 422

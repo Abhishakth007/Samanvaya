@@ -1,3 +1,14 @@
+.by-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 6px 0;
+  color: var(--by-sub, #536863);
+  font-size: .82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.by-coverage span:first-child { font-weight: 600; }
 .buyer-desk {
   --by-ink: #182b29;
   --by-sub: #536863;

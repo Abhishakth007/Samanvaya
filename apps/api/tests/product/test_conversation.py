@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import HTTPException
 
-from samanvaya.product import sourcing
+from samanvaya.product import sourcing, trade_policy
 from samanvaya.product.conversation import Conversation
 from samanvaya.product.ports import RequestContext
 from samanvaya.product.store import store
@@ -311,3 +311,36 @@ def test_buyer_only_and_no_model_control_of_context(desk):
     with pytest.raises(ValueError):
         call(**request(workspace_id="elsewhere"))
     assert not events and not store.list("desk", "requests")
+
+
+def test_route_preview_questions_followups_and_safe_fields(desk):
+    call, events = desk
+    attrs = {"origin_city": "Surat", "origin_state": "Gujarat", "origin_country": "India",
+             "interstate": "yes", "interstate_days": "4", "international": "no"}
+    rice(attributes={**attrs, "email": "private@example.test"})
+    preview = call("lookup_catalogue", product=RICE)
+    assert "country" in preview["summary"] and preview["offers"][0]["attributes"] == attrs
+    assert "private" not in json.dumps([preview, events])
+    assert not call(destination="Dubai, UAE")["offers"]
+    partial = call(destination="Pune, Maharashtra, India")
+    assert "4 days" in partial["summary"] and "arrive" in partial["summary"]
+    assert events[-1]["offers"][0]["delivery_route"] == "interstate"
+    full = call(quantity="10", deadline=day(5))
+    assert full["offers"][0]["delivery_days"] == 4
+    assert full["offers"][0]["attributes"] == attrs
+    assert "private" not in json.dumps([full, events])
+    assert not call(deadline=day(2))["offers"]
+
+
+@pytest.mark.parametrize("tool", ["lookup_catalogue", "search_offers"])
+def test_trade_refusal_clears_review_and_does_not_start_another_run(desk, tool):
+    call, events = desk
+    rice()
+    rice("bad", product_name="Basmati Rice weapons")
+    assert call(**request())["match_count"] == 1
+    refused = call(tool, product="kids")
+    assert refused["status"] == "refused" and refused["summary"] == trade_policy.REFUSAL
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert "product" in call(quantity="2")["missing"]
+    assert len(store.list("desk", "requests")) == 1
+    assert events[-1] == {"type": "notice", "message": trade_policy.REFUSAL}

@@ -14,6 +14,7 @@ from ..product.access import authorize, require_role
 from ..product.ports import RequestContext
 from .adapters.gemini import VertexGemini
 from .live_scope import LiveScope
+from .live_speech import VOICE
 from .live_tools import LiveTools
 from .observability import record_model_operation, start_timer
 
@@ -25,6 +26,9 @@ FLUSH_SECONDS = 2
 PCM_BYTES_PER_SECOND = 32_000
 
 TURN_INSTRUCTIONS = (
+    "Keep one steady, natural voice and the user's language. Speak briefly, one question per turn. "
+    "Use specialist_checks as background only. Never read tool names, JSON, internal status or field names. "
+    "Never assist trading people or weapons. Refuse without calling tools or asking for details. "
     "Keep replies to marketplace sourcing, product listings and app help. For any unrelated "
     "request, ask one short question about their sourcing or listing needs without using tools. "
     "Listen for complete, directed speech. Ignore background sounds and side conversations. "
@@ -86,6 +90,7 @@ class Hello(BaseModel):
     token: str = Field(min_length=1, max_length=8192)
     conversation: bool = Field(default=False, strict=True)
     audio_output: bool = Field(default=True, strict=True)
+    activity: bool = Field(default=False, strict=True)
     side: Literal["buyer", "supplier"] = "buyer"
 
 
@@ -129,8 +134,8 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, scope: Li
                 message = Message.model_validate_json(raw)
             except ValidationError:
                 raise WebSocketException(1008) from None
-            scope.hear(message.text)
-            await session.send_realtime_input(text=message.text)
+            if await scope.receive_user(message.text):
+                await session.send_realtime_input(text=message.text)
             continue
 
         data = frame.get("bytes")
@@ -156,24 +161,26 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
             received = True
             if tools and message.tool_call_cancellation:
                 tools.cancel(message.tool_call_cancellation.ids or [])
-                scope.cancel_calls(message.tool_call_cancellation.ids or [])
             content = message.server_content
             if content and content.interrupted:
                 scope.reset()
                 await ws.send_json({"type": "interrupted"})
             speech = content.input_transcription if content else None
             if speech and (speech.text or speech.finished):
-                scope.hear(speech.text)
                 await ws.send_json({
                     "type": "transcript", "text": speech.text or "", "final": bool(speech.finished),
                 })
+                await scope.receive_user(speech.text)
             if content and content.interrupted:
                 continue
             if tools and message.tool_call and message.tool_call.function_calls:
                 calls = message.tool_call.function_calls
                 proposal = [{"name": c.name, "args": c.args} for c in calls]
+                if not scope.blocked:
+                    await scope.status("safety", "check_request", "started", "Checking the request and proposed action")
                 if await scope.permits({"tools": proposal}):
-                    tools.enqueue(calls, scope.on_result(ws))
+                    await scope.status("safety", "check_request", "completed", "Request in scope")
+                    tools.enqueue(calls, scope.on_result())
                 else:
                     await session.send_tool_response(function_responses=[
                         types.FunctionResponse(id=c.id, name=c.name or "unavailable",
@@ -182,13 +189,15 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                     ])
             if not content:
                 continue
-            if content.output_transcription:
-                scope.buffer(text=content.output_transcription.text or "")
+            text = content.output_transcription.text if content.output_transcription else ""
+            pcm = bytearray()
             for part in (content.model_turn.parts or []) if content.model_turn else ():
                 blob = part.inline_data
                 if (not part.thought and blob and blob.data
                         and (blob.mime_type or "").startswith("audio/pcm")):
-                    scope.buffer(pcm=blob.data)
+                    pcm.extend(blob.data)
+            if text or pcm:
+                await scope.part(ws, text or "", pcm, tools is not None)
             if content.turn_complete:
                 await scope.release(ws, tools is not None)
         if not received:
@@ -206,8 +215,7 @@ async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveToo
         for task in done:
             task.result()
     finally:
-        if scope.quick is not None:
-            tasks.append(scope.quick)
+        tasks.extend(task for _, _, task in scope.pending)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -228,8 +236,8 @@ async def _connect(ws: WebSocket) -> None:
 
     project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
     location = os.getenv("LIVE_LOCATION", "").strip()
-    model = os.getenv("LIVE_MODEL", "").strip()
-    if not (project and location and model):
+    model_id = os.getenv("LIVE_MODEL", "").strip()
+    if not (project and location and model_id):
         raise WebSocketException(1013)
 
     started = None
@@ -242,11 +250,17 @@ async def _connect(ws: WebSocket) -> None:
             prompt, functions = INSTRUCTIONS, None
             if hello.conversation:
                 seconds = CONVERSATION_SECONDS
-                tools = LiveTools(ctx, lambda: authorize(hello.wid, hello.token), ws.send_json,
+                async def emit(event):
+                    if event["type"] != "activity" or hello.activity:
+                        await ws.send_json(event)
+
+                tools = LiveTools(ctx, lambda: authorize(hello.wid, hello.token), emit,
                                   side=hello.side)
                 prompt, functions = tools.prompt, [tools.declaration]
             config = types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
+                speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE))),
                 realtime_input_config=types.RealtimeInputConfig(
                     activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
                     automatic_activity_detection=types.AutomaticActivityDetection(
@@ -263,12 +277,15 @@ async def _connect(ws: WebSocket) -> None:
                 tools=functions,
             )
             async with genai.Client(vertexai=True, project=project, location=location).aio as client:
-                async with client.live.connect(model=model, config=config) as session:
+                async with client.live.connect(model=model_id, config=config) as session:
                     deadline.reschedule(asyncio.get_running_loop().time() + seconds)
                     # Reuse TLS connections and credentials within this socket, never verdicts.
                     model = VertexGemini.configured()
                     async with (model.open_client() if model else nullcontext()) as checker:
-                        scope = LiveScope(hello.side, ws.send_json, checker, hello.audio_output)
+                        scope = LiveScope(hello.side, ws.send_json, checker, hello.audio_output,
+                                          streaming=model_id == "gemini-3.8-live" and hello.conversation,
+                                          activity=hello.activity,
+                                          send_audio=ws.send_bytes if hello.activity else None)
                         await ws.send_json({"type": "ready", "seconds": seconds})
                         await _relay(ws, session, tools, scope)
     except WebSocketDisconnect:

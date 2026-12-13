@@ -2,9 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { api, download, type Session } from './api';
 import BotMotion, { useReducedMotion } from './BotMotion';
 import { SupplierVoice, type SupplierDraftEvent } from './Voice';
-import { applyListing, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
+import { applyListing, deliveryQuestion, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
 import {
-  changeMarketplace, columns, digest, evidenceChanged, label, localTime, marketplaceDetails, message, money, parseCsv, productInput, profiles, retryIdentity,
+  changeMarketplace, columns, deliveryDetails, deliveryLabels, digest, evidenceChanged, label, localTime,
+  marketplaceDetails, message, money, otherAttributes, parseCsv, productInput, profiles, retryIdentity,
   stamp, startEdit, stockText, submitWrite, toFields,
   type Draft, type Edit, type Evidence, type Fields, type ImportRow, type Offer, type Pair, type Profile,
 } from './supplierCatalogue';
@@ -26,6 +27,7 @@ const icons = {
   close: 'M6 6l12 12M6 18 18 6',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
   globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
+  pin: 'M20 10c0 5-8 12-8 12s-8-7-8-12a8 8 0 1 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   refresh: 'M20 10a8 8 0 1 0-1 6M20 4v6h-6',
   file: 'M6 2h8l5 5v15H5V2h1m8 0v6h5M9 12h6m-6 4h4',
@@ -142,17 +144,78 @@ function Dialog({ title, children, close, busy, error, stage }: {
   </dialog>;
 }
 
+export function DeliveryFields({ value, change, requireLocal }: {
+  value: Edit; change: (patch: Partial<Edit>) => void; requireLocal: boolean;
+}) {
+  const id = useId();
+  return <section className="sp-delivery" aria-labelledby={id}>
+    <h3 id={id}><Icon name="pin" />Where do you ship from?</h3>
+    <p>Use place names only. Give total days from order to arrival for each route.</p>
+    <div className="sp-grid">
+      {(['origin_city', 'origin_state', 'origin_country'] as const).map(key =>
+        <label key={key}>{deliveryLabels[key]}<input value={value[key]} autoComplete="off"
+          onChange={e => change({ [key]: e.target.value })} /></label>)}
+      <label>Local lead time (days)<input inputMode="numeric" required={requireLocal}
+        placeholder={requireLocal ? 'Days' : 'Unknown'} value={value.lead_days}
+        onChange={e => change({ lead_days: e.target.value })} /></label>
+    </div>
+    {(['interstate', 'international'] as const).map(route => {
+      const days = `${route}_days` as const;
+      const enabled = value[route] === 'yes';
+      const selected = enabled || value[route] === 'no' ? value[route] : '';
+      return <fieldset className="sp-route" key={route}>
+        <legend>{route === 'interstate' ? 'Do you deliver to other states or provinces?' : 'Do you ship to other countries?'}</legend>
+        <div className="sp-choices">
+          {['', 'yes', 'no'].map(answer =>
+            <label key={answer}><input type="radio" name={id + route} value={answer} checked={selected === answer}
+              onChange={() => change({ [route]: answer })} />
+              <span>{answer ? label(answer) : 'Unknown'}</span>
+            </label>)}
+        </div>
+        {enabled && <div className="sp-grid">
+          {route === 'international' && <label className="sp-wide">Which countries?
+            <input required value={value.export_countries} aria-describedby={id + '-exports'} placeholder="Nepal, Bhutan"
+              onChange={e => change({ export_countries: e.target.value })} />
+            <small id={id + '-exports'}>Separate countries with commas or enter “all” for worldwide delivery.</small>
+          </label>}
+          <label className="sp-days">{deliveryLabels[days]} (days)
+            <input required inputMode="numeric" placeholder="Days" value={value[days]}
+              onChange={e => change({ [days]: e.target.value })} />
+          </label>
+        </div>}
+      </fieldset>;
+    })}
+  </section>;
+}
+
+export function DeliverySummary({ product, compact = false }: { product: Offer | Draft; compact?: boolean }) {
+  const info = deliveryDetails(product);
+  if (compact) return <details className="sp-shipping">
+    <summary><Icon name="pin" />Delivery · {info['Ships from'] === 'Unknown' ? 'Origin unknown' : info['Ships from']}</summary>
+    <small>Local · {info['Local lead time']}</small>
+    <small>Interstate · {info.Interstate}</small>
+    <small>International · {info.International}</small>
+    {info.Destinations && <small>Destinations · {info.Destinations}</small>}
+  </details>;
+  return <section className="sp-delivery sp-delivery-review">
+    <h3><Icon name="globe" />Delivery</h3>
+    <dl>{Object.entries(info).map(([key, text]) =>
+      <div key={key}><dt>{key}</dt><dd>{text}</dd></div>)}</dl>
+  </section>;
+}
+
 function ProductForm({ value, change: set, files, stock, submit, cancel, assistant }: {
   value: Edit; change: (patch: Partial<Edit>) => void; files: Evidence[]; stock: boolean;
   submit: () => void; cancel: () => void;
   assistant?: {
     session: Session; supplierId: string; listing: Listing; busy: boolean;
-    onDraft: (event: SupplierDraftEvent) => void;
+    onDraft: (event: SupplierDraftEvent) => void; onRestart: () => void;
   };
 }) {
   const [active, setActive] = useState(false);
   const snapshot = assistant?.listing.snapshot;
   const gaps = listingGaps(value);
+  const question = deliveryQuestion(value);
   const manual = Object.keys(assistant?.listing.manual ?? {}) as ListingField[];
   const keys = profiles[value.profile_id];
   const custom = value.rows.filter(row => !keys.includes(row.key) || row.custom);
@@ -164,13 +227,17 @@ function ProductForm({ value, change: set, files, stock, submit, cancel, assista
   return <div className={assistant ? 'sp-listing' : undefined}>
     {assistant && <aside className="sp-assistant">
       <SupplierVoice session={assistant.session} onDraft={assistant.onDraft}
-        onActive={setActive} disabled={assistant.busy} />
+        onActive={started => {
+          setActive(started);
+          if (started && snapshot) assistant.onRestart();
+        }} disabled={assistant.busy} />
       <div className="sp-fill" role="status">
         <strong>Supplier ID · {assistant.supplierId}</strong>
         {snapshot && <>
-          {(!manual.length || !snapshot.missing.length) && <p>{snapshot.summary}</p>}
-          {!gaps.length ? <p>All required fields filled</p> : !!manual.length &&
-            <p>Still needed · {gaps.map(key => listingLabels[key]).join(', ')}</p>}
+          {!manual.length && !assistant.listing.baseline ?
+            <p className="sp-question"><Icon name="pin" />{snapshot.summary}</p> :
+            gaps.length ? <p>Still needed · {gaps.map(key => listingLabels[key]).join(', ')}</p> :
+            question ? <p className="sp-question"><Icon name="pin" />{question}</p> : <p>Ready for your review</p>}
           {snapshot.fields.expires_on && !assistant.listing.manual.expires_at &&
             <p>Expiry uses the end of the day in your local time.</p>}
         </>}
@@ -200,10 +267,9 @@ function ProductForm({ value, change: set, files, stock, submit, cancel, assista
             onChange={e => set({ price: e.target.value })} /></label>
           <label>Currency<input required maxLength={3} value={value.currency}
             onChange={e => set({ currency: e.target.value.toUpperCase() })} /></label>
-          <label>Lead time (days)<input inputMode="numeric" required={!!snapshot} placeholder={snapshot ? 'Days' : 'Unknown'} value={value.lead_days}
-            onChange={e => set({ lead_days: e.target.value })} /></label>
         </>}
       </div>
+      {!stock && <DeliveryFields value={value} change={set} requireLocal={!!snapshot && !assistant?.listing.baseline} />}
       <div className="sp-section">
         <h3>Stock dates</h3>
         <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}. Leave unknown dates blank.</p>
@@ -280,7 +346,8 @@ export function MarketplaceReview({ offer, workspace, confirm, close, busy, erro
         <div className="sp-market-summary">
           <strong>What buyers can see</strong>
           <Details fields={marketplaceDetails(offer)} />
-          <p>Attributes, documents and contact details stay private. Check the names and unit above for sensitive information.</p>
+          <p>Listed offers share the dispatch location, coverage and delivery times. Other attributes and documents stay private.
+            Check the details above for sensitive information.</p>
         </div>
         {(Number(offer.quantity) === 0 || (offer.expires_at && Date.parse(offer.expires_at) <= Date.now())) &&
           <p className="sp-warning">This offer is expired or out of stock. It can appear in searches once you update it.</p>}
@@ -300,6 +367,7 @@ export function MarketplaceReview({ offer, workspace, confirm, close, busy, erro
 function ReviewProduct({ draft, original, files, back, publish }: {
   draft: Draft; original?: Offer; files: Evidence[]; back: () => void; publish: () => void;
 }) {
+  const attributes = otherAttributes(draft.attributes);
   const changed = draft.evidence_ids.filter(id => original?.evidence_ids.includes(id) &&
     original.evidence_revisions?.[id] !== draft.evidence_revisions[id]);
   return <>
@@ -309,13 +377,12 @@ function ReviewProduct({ draft, original, files, back, publish }: {
       <div className="sp-visibility-note">
         <Icon name={original?.marketplace ? 'globe' : 'lock'} />
         <p>{original?.marketplace
-          ? 'This offer stays listed on the global marketplace. Publishing updates the details visible to verified buyers, including price and stock.'
+          ? 'This offer stays listed on the global marketplace. Verified buyers can see updated price, stock, dispatch location and delivery details.'
           : 'Publishing shares this offer only within your workspace. You can list it on the marketplace separately after publication.'}</p>
       </div>
       <Details fields={{
         Stock: (original ? stockText(original) + ' → ' : '') + stockText(draft),
         Price: money(draft) + ' per ' + draft.unit,
-        'Lead time': draft.lead_days == null ? 'Unknown' : draft.lead_days + ' days',
         'Observed at': stamp(draft.observed_at), 'Expires at': stamp(draft.expires_at),
         Evidence: draft.evidence_ids.map(id => {
           const file = files.find(f => f.file_id === id);
@@ -324,6 +391,7 @@ function ReviewProduct({ draft, original, files, back, publish }: {
           return title + '\nRevision · ' + previous + draft.evidence_revisions[id];
         }).join('\n') || 'None linked',
       }} />
+      <DeliverySummary product={draft} />
       {!!changed.length && <div className="sp-alert">Evidence changed. Publishing will link the updated
         revisions shown above, even if you only edited stock.</div>}
       {changed.map(id => {
@@ -338,7 +406,7 @@ function ReviewProduct({ draft, original, files, back, publish }: {
         Review the scope, reference and dates or unlink these documents before publishing.
         <ul>{draft.invalid_evidence_ids.map(id => <li key={id}>{files.find(file => file.file_id === id)?.name ?? id}</li>)}</ul>
       </div>}
-      {Object.keys(draft.attributes).length > 0 && <Details fields={draft.attributes} />}
+      {Object.keys(attributes).length > 0 && <Details fields={attributes} />}
       {original && <div><small>Current revision · {original.source_revision}</small>
         <p>Publishing replaces the current offer. Buyers will need to recheck results that used this revision.</p></div>}
     </div>
@@ -473,7 +541,8 @@ function ProductTable({ offers, files, edit, marketplace }: {
     <thead><tr><th>Product</th><th>Available stock</th><th>Unit price</th><th>Evidence</th><th>Visibility</th><th>Actions</th></tr></thead>
     <tbody>{offers.map(p => <tr key={p.offer_id}>
       <th scope="row"><strong>{p.product_name}</strong><small>{label(p.profile_id)} v1 · {p.supplier_name}</small>
-        <small>Published · {stamp(p.published_at)}</small></th>
+        <small>Published · {stamp(p.published_at)}</small>
+        <DeliverySummary product={p} compact /></th>
       <td data-label="Stock"><strong>{stockText(p)}</strong><small>Observed · {stamp(p.observed_at)}</small>
         {p.expires_at && <small className={Date.parse(p.expires_at) <= now ? 'sp-warning' : ''}>
           {Date.parse(p.expires_at) <= now ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
@@ -690,10 +759,17 @@ function Catalogue({ session, supplierId, select }: {
     setPanel(current => {
       if (current?.kind !== 'edit' || !current.listing) return current;
       return {
-        ...current, value: applyListing(current.value, current.listing.manual, event),
+        ...current, value: applyListing(current.value, current.listing.manual, event, current.listing.baseline),
         listing: { ...current.listing, snapshot: event },
       };
     });
+  }
+
+  function restartListing() {
+    // Each new conversation emits complete snapshots from an empty session.
+    setPanel(current => current?.kind === 'edit' && current.listing ? {
+      ...current, listing: { manual: current.listing.manual, baseline: current.value },
+    } : current);
   }
 
   function renderPanel(current: Panel): [string, ReactNode, DocumentStage?] {
@@ -706,11 +782,14 @@ function Catalogue({ session, supplierId, select }: {
       case 'edit':
         return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
           <ProductForm value={current.value} change={changeProduct}
-            assistant={current.listing && { session, supplierId, listing: current.listing, busy: !!busy, onDraft: fillProduct }}
+            assistant={current.listing && { session, supplierId, listing: current.listing, busy: !!busy,
+              onDraft: fillProduct, onRestart: restartListing }}
             stock={!!current.stock} files={files} submit={() => saveDraft(current)} cancel={close} />];
       case 'review':
         return ['Review offer', <ReviewProduct {...current} files={files} publish={() => publish(current)}
-          back={() => open({ ...current, kind: 'edit' })} />];
+          back={() => open({ ...current, kind: 'edit', listing: current.listing && {
+            manual: current.listing.manual, baseline: current.value,
+          } })} />];
       case 'import':
         return ['Import CSV', <ImportList rows={current.rows} load={file => run('Reading CSV…', async () => {
           open({ kind: 'import', rows: [] });
@@ -805,8 +884,11 @@ function Catalogue({ session, supplierId, select }: {
             <button onClick={add}><Icon name={documents ? 'upload' : 'add'} />{documents ? 'Upload first document' : 'Add first product'}</button>}
         </div> : documents ?
           <EvidenceTable files={visibleFiles} open={file => open({ kind: 'document', file })} /> :
-          <ProductTable offers={visibleOffers} files={files} marketplace={offer => open({ kind: 'marketplace', offer })} edit={(offer, stock) =>
-            open({ kind: 'edit', value: startEdit(name, offer), original: offer, stock })} />}
+          <ProductTable offers={visibleOffers} files={files} marketplace={offer => open({ kind: 'marketplace', offer })} edit={(offer, stock) => {
+            const value = startEdit(name, offer);
+            open({ kind: 'edit', value, original: offer, stock,
+              listing: !stock && session.voice ? { manual: {}, baseline: value } : undefined });
+          }} />}
     </div>
     {panel && <Dialog title={title} busy={busy} error={error} close={close} stage={stage}>{content}</Dialog>}
   </div>;

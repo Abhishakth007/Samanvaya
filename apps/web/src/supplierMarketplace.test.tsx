@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { MarketplaceReview } from './Supplier';
+import { DeliveryFields, DeliverySummary, MarketplaceReview } from './Supplier';
 import { changeMarketplace, marketplaceDetails, productInput, startEdit, type Offer } from './supplierCatalogue';
 
 const offer: Offer = {
@@ -16,6 +16,40 @@ function dialog(product: Offer, busy = '', error = '') {
   return renderToStaticMarkup(<MarketplaceReview offer={product} workspace="River workspace"
     busy={busy} error={error} confirm={vi.fn()} close={vi.fn()} />);
 }
+
+describe('Supplier delivery UI', () => {
+  const shipping = { ...offer, attributes: { ...offer.attributes, origin_city: 'Surat',
+    interstate: 'no', international: 'yes', international_days: '8', export_countries: 'Nepal, Bhutan' } };
+  it('shows origin and local timing without assuming any coverage', () => {
+    const html = renderToStaticMarkup(<DeliveryFields value={startEdit('', offer)} change={vi.fn()} requireLocal={false} />);
+    expect(html).toContain('Where do you ship from?');
+    expect(html).toContain('Local lead time (days)');
+    expect(html.match(/>Unknown</g)).toHaveLength(2);
+    expect(html).not.toMatch(/Which countries|delivery time \(days\)/);
+    const review = renderToStaticMarkup(<DeliverySummary product={offer} />);
+    expect(review).toContain('Interstate</dt><dd>Unknown');
+    expect(review).toContain('International</dt><dd>Unknown');
+  });
+
+  it('shows relevant questions and previews only shareable delivery details', () => {
+    const html = renderToStaticMarkup(<DeliveryFields value={startEdit('', shipping)} change={vi.fn()} requireLocal={false} />);
+    expect(html).toContain('Which countries?');
+    expect(html).toContain('International delivery time (days)');
+    expect(html).not.toContain('Interstate delivery time');
+    for (const compact of [true, false]) {
+      const summary = renderToStaticMarkup(<DeliverySummary product={shipping} compact={compact} />);
+      expect(summary).toContain('Surat');
+      expect(summary).toContain('Nepal, Bhutan');
+      expect(summary).toContain('8 days');
+      expect(summary).not.toContain('private@');
+    }
+    expect(dialog(shipping)).toContain('Nepal, Bhutan');
+    expect(dialog(shipping)).toContain('Surat');
+    expect(dialog(shipping)).not.toMatch(/private@|private-spec/);
+    expect(dialog({ ...offer, attributes: { origin_city: 'Private Warehouse', origin_state: 'info@example.com' } }))
+      .not.toMatch(/Private Warehouse|info@example/);
+  });
+});
 
 describe('Supplier marketplace visibility', () => {
   it('keeps listing decisions out of new drafts, edits and stock updates', () => {

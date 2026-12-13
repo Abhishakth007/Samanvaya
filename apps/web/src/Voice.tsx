@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import VoiceTeam, { addActivity, emptyActivity } from './VoiceTeam';
 import type { Session } from './api';
 import type { Offer, Proposal } from './Buyer';
 import type { Requirement } from './buyerRequest';
@@ -8,9 +9,19 @@ import { appendCaption, startVoice, type Caption, type ListingField, type Mode, 
 import './voice.css';
 
 export type CatalogueMatch = Pick<Offer, 'supplier_name' | 'product_name' | 'unit' | 'quantity' |
-  'price_minor' | 'currency' | 'lead_days' | 'profile_id' | 'source_revision' | 'marketplace'> & {
+  'price_minor' | 'currency' | 'lead_days' | 'profile_id' | 'source_revision' | 'marketplace' |
+  'delivery_route' | 'delivery_status' | 'delivery_days'> & {
+  attributes?: Offer['attributes'];
   offer_id?: string;
   evidence_count: number;
+};
+
+export type LiveActivity = {
+  type: 'activity';
+  agent: 'manager' | 'safety' | 'catalogue' | 'listing' | 'delivery' | 'evidence' | 'pricing';
+  tool: string;
+  state: 'started' | 'completed' | 'blocked' | 'failed';
+  label: string;
 };
 
 export type ConversationEvent =
@@ -104,6 +115,7 @@ function Conversation(props: Props | SupplierProps) {
   const [speaking, setSpeaking] = useState(false);
   const [lines, setLines] = useState<Caption[]>([]);
   const [tool, setTool] = useState<Tool | null>(null);
+  const [activity, setActivity] = useState(emptyActivity);
   const [notice, setNotice] = useState('');
   const [message, setMessage] = useState('');
   const [dictation, setDictation] = useState('');
@@ -147,6 +159,7 @@ function Conversation(props: Props | SupplierProps) {
     setNotice('');
     setMuted(false);
     setTool(null);
+    setActivity(emptyActivity);
     setDictation('');
     setLines([]);
     latest.current.onActive(true);
@@ -162,7 +175,17 @@ function Conversation(props: Props | SupplierProps) {
       speaking: setSpeaking,
       dictation: setDictation,
       event(event) {
-        if (event.type === 'tool') setTool(event);
+        if (event.type === 'activity') {
+          setActivity(current => addActivity(current, event));
+          return;
+        }
+        if (event.type === 'tool') {
+          setTool(event);
+          // A cancelled tool can close without terminal specialist updates.
+          if (event.state === 'completed') setActivity(current => ({
+            ...current, pending: current.pending.filter(call => call.tool !== event.name),
+          }));
+        }
         if (event.type === 'notice') setNotice(event.message);
         const handlers = latest.current;
         if ('onDraft' in handlers) {
@@ -188,11 +211,11 @@ function Conversation(props: Props | SupplierProps) {
 
   const heading = supplier ? 'Draft a listing' : chat ? 'Sourcing Manager' : 'Voice input';
   const status = {
-    idle: reviewing ? 'Review your words before applying them.' : lines.length
-      ? 'Conversation ended. Start a new one to continue.' : live
-        ? supplier ? 'Describe your product by voice or text.' : 'Ask about a product by voice or text.'
-        : chat ? 'Type to chat without a microphone.'
-          : fallback ? 'Dictate details for the manual request.' : 'Voice unavailable. Use the form.',
+    idle: reviewing ? 'Review your words before applying them.' : lines.length || activity.history.length
+      ? 'Conversation ended. Start a new one to continue.' : chat
+        ? supplier ? 'What do you sell, and which city, state and country do you ship from?'
+          : 'What do you need, where should it arrive and by when?'
+        : fallback ? 'Dictate details for the manual request.' : 'Voice unavailable. Use the form.',
     starting: mode === 'text' ? 'Connecting to the Manager…' : 'Connecting to your microphone…',
     listening: mode === 'text' ? 'Text chat · Mic off' : mode === 'dictation' ? 'Listening… Stop to review.'
       : (muted ? 'Mic muted' : 'Listening') + (speaking ? ' · Manager speaking' : ''),
@@ -226,16 +249,22 @@ function Conversation(props: Props | SupplierProps) {
       {ready && mode !== 'text' && !muted && <span className="sv-listening" aria-hidden="true" />}
       {status[phase]}
     </div>
-    {lines.length > 0 && <>
-      <Transcript lines={lines} />
-      {idle && <button type="button" className="sv-clear" onClick={() => setLines([])}>Clear transcript</button>}
-    </>}
-    {tool && <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
+    {lines.length > 0 && <Transcript lines={lines} />}
+    {chat && !reviewing && (idle || mode !== 'dictation') &&
+      <VoiceTeam key={activity.history.length ? 'events' : 'standby'} activity={activity} ended={idle} supplier={supplier} />}
+    {tool && (tool.state === 'started' || !activity.history.length) &&
+      <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
+    {idle && (lines.length > 0 || activity.history.length > 0) &&
+      <button type="button" className="sv-clear" onClick={() => {
+        setLines([]);
+        setActivity(emptyActivity);
+      }}>{lines.length ? 'Clear transcript' : 'Clear activity'}</button>}
     {(error || notice) && <div role="alert">{error || notice}</div>}
     {chat && !reviewing && (idle || mode !== 'dictation') && <div className="sv-composer">
       <textarea aria-label="Message the Manager" rows={2} maxLength={1000} value={message}
         placeholder={!idle ? 'Type a follow-up or correction…' : supplier
-          ? 'Describe your stock, unit price and lead time…' : 'What do you need to source?'}
+          ? 'Delivery days locally, across states or abroad…'
+          : 'Quantity, destination and delivery date…'}
         readOnly={!idle && !ready} disabled={disabled} onChange={e => setMessage(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

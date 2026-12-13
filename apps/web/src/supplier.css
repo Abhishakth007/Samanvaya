@@ -131,6 +131,10 @@
 .sp .sp-assistant { padding: var(--pad) var(--pad) 0; }
 .sp .sp-fill { padding: 14px 2px 0; font-size: .85rem; color: var(--teal); }
 .sp .sp-fill p { margin-top: 6px; font-size: .84rem; }
+.sp .sp-fill .sp-question {
+  display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px;
+  background: #e8f5ef; color: #075647; border-radius: 9px; font-weight: 600;
+}
 .sp .sp-listing .sp-review-state { flex: 1 1 120px; font-weight: 400; }
 @media (min-width: 900px) {
   .sp dialog:has(.sp-listing) { width: min(1100px, 96vw); }
@@ -223,6 +227,41 @@
 .sp dd { font-weight: 550; white-space: pre-wrap; }
 .sp .sp-line { padding: 12px 0; border-top: 1px solid var(--line); margin-top: 10px; }
 .sp .sp-line > div { flex: 1; }
+
+.sp .sp-delivery {
+  background: linear-gradient(145deg, #eff9f5, #f8faf8 70%);
+  border: 1px solid #cfe3db; border-radius: 13px; padding: clamp(12px, 2vw, 18px);
+}
+.sp .sp-delivery h3 { display: flex; gap: 7px; align-items: center; color: #075647; }
+.sp .sp-delivery p { font-size: .82rem; }
+.sp .sp-delivery .sp-grid { margin-top: 12px; align-items: end; gap: 10px 12px; }
+.sp .sp-delivery small { margin: 0; }
+.sp .sp-route { margin-top: 16px; width: 100%; }
+.sp .sp-route legend {
+  width: 100%; padding: 13px 0 8px; border-top: 1px solid #d4e5dd;
+  font-size: .88rem; font-weight: 600;
+}
+.sp .sp-choices {
+  display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 4px;
+  border: 1px solid #d1dfd9; padding: 3px; border-radius: 11px; background: white;
+}
+.sp .sp-choices label { position: relative; cursor: pointer; font-size: .83rem; }
+.sp .sp-choices input { position: absolute; inset: 0; height: 100%; min-height: 0; opacity: 0; cursor: inherit; }
+.sp .sp-choices span { display: grid; place-items: center; min-height: 40px; color: var(--muted); border-radius: 7px; }
+.sp .sp-choices label:hover span { background: var(--soft); color: var(--teal); }
+.sp .sp-choices input:checked + span { background: var(--teal); color: white; }
+.sp .sp-choices input[value=""]:checked + span { background: #e6eeeb; color: #284941; }
+.sp .sp-choices input:focus-visible + span { outline: 3px solid #098977; outline-offset: 2px; }
+.sp .sp-days { grid-column: 1 / -1; grid-template-columns: 1fr minmax(72px, 26%); align-items: center; }
+.sp .sp-delivery-review dl { border: none; margin-top: 8px; font-size: .89rem; }
+.sp .sp-delivery-review dl > div { grid-template-columns: minmax(96px, 1fr) 2fr; padding: 7px 0; border-color: #d4e5dd; }
+.sp .sp-shipping { margin-top: 4px; font-size: .8rem; }
+.sp .sp-shipping summary { padding: 5px 0; }
+.sp .sp-shipping svg { width: 15px; height: 15px; vertical-align: -3px; margin-right: 4px; }
+.sp .sp-shipping summary:focus-visible { outline: 3px solid #098977; outline-offset: 2px; }
+@media (forced-colors: active) {
+  .sp .sp-choices input:checked + span { outline: 2px solid Highlight; outline-offset: -3px; }
+}
 
 @media (max-width: 1020px) {
   .sp table, .sp tbody { display: block; }

@@ -21,8 +21,9 @@ from pydantic import (
 from pypdf import PdfReader
 
 from ..intelligence.service import AgentServiceImpl
-from . import marketplace
+from . import marketplace, trade_policy
 from .access import budget, context, own_supply, require_role
+from .delivery import DELIVERY_KEYS, public_attributes
 from .evidence_policy import checked_evidence_labels
 from .ports import DocumentContent, RequestContext
 from .store import store
@@ -32,6 +33,63 @@ router = APIRouter(prefix="/api/v1/workspaces/{wid}")
 MAX_BYTES = 5 * 1024 * 1024
 MAX_PDF_PAGES = 5
 MEDIA_TYPES = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+
+ORIGIN_FIELDS = ("origin_city", "origin_state", "origin_country")
+DELIVERY_ROUTES = {
+    "interstate": ("interstate_days",),
+    "international": ("export_countries", "international_days"),
+}
+DELIVERY_DAYS = ("interstate_days", "international_days")
+
+
+def delivery_value(key: str, value: str) -> str:
+    """Use the same supplier-stated values for voice and catalogue writes."""
+    # A value accepted here must also survive projection onto a public offer.
+    clean = public_attributes({key: value}).get(key)
+    if key == "export_countries":
+        if clean and clean.casefold() == "all":
+            return "all"
+        if not clean or any(part.strip().casefold() == "all" for part in clean.split(",")):
+            raise ValueError("Name the countries separated by commas, or say all countries.")
+    if clean and clean.casefold() != "all":
+        return clean
+    if key in DELIVERY_ROUTES:
+        raise ValueError("Please say yes or no.")
+    if key in DELIVERY_DAYS:
+        raise ValueError("Use a whole number of days from 0 to 36500.")
+    raise ValueError("Give a place name on one line, up to 100 characters.")
+
+
+def _check_delivery(attributes: dict[str, str]) -> dict[str, str]:
+    # Missing delivery information on existing offers means unknown.
+    checked = attributes.copy()
+    for key in attributes:
+        if key in DELIVERY_KEYS:
+            try:
+                checked[key] = delivery_value(key, checked[key])
+            except ValueError as exc:
+                raise HTTPException(422, f"Check {key.replace('_', ' ')}. {exc}") from exc
+    for route, details in DELIVERY_ROUTES.items():
+        for key in details:
+            if checked.get(route) == "yes" and key not in checked:
+                raise HTTPException(422, f"Include {key.replace('_', ' ')} for {route} delivery.")
+            if checked.get(route) != "yes" and key in checked:
+                raise HTTPException(422, f"Confirm {route} delivery before adding {key.replace('_', ' ')}.")
+    return checked
+
+
+def _prohibited_offer(offer: dict) -> bool:
+    attributes = offer.get("attributes", {})
+    return any(trade_policy.prohibited_trade(value) for value in (
+        offer["product_name"], offer["supplier_name"], offer["unit"],
+        *attributes.keys(), *attributes.values(),
+    ))
+
+
+def _checked_offer(offer: dict) -> dict:
+    if _prohibited_offer(offer):
+        raise HTTPException(422, trade_policy.REFUSAL)
+    return {**offer, "attributes": _check_delivery(offer["attributes"])}
 
 
 def _field_name(key: str) -> str:
@@ -233,11 +291,12 @@ def catalogue(ctx: RequestContext = Depends(context), sourcing: bool = False):
         and offer.get("status", "published") == "published"
         and _visible(ctx, offer, published=True)
         and (not sourcing or not own_supply(ctx, offer))
+        and not _prohibited_offer(offer)
     ]
     if sourcing:
         for row in rows:
             row.pop("marketplace", None)
-        rows.extend(marketplace.discover(ctx))
+        rows.extend(row for row in marketplace.discover(ctx) if not _prohibited_offer(row))
     return rows
 
 
@@ -254,6 +313,9 @@ def set_visibility(offer_id: RecordId, body: Visibility, ctx: RequestContext = D
             raise HTTPException(404, "Published product not found.")
         if row["source_revision"] != body.expected_revision:
             raise HTTPException(409, "This product changed. Refresh the catalogue and review it again.")
+        if body.listed:
+            # Recheck old records before exposing them. Always allow withdrawal.
+            row = _checked_offer(row)
         if bool(row.get("marketplace")) == body.listed:
             return row
         changed = {**row, "source_revision": revision, "marketplace": body.listed,
@@ -275,7 +337,7 @@ def create_offer(body: CreateOffer, ctx: RequestContext = Depends(context)):
         raise HTTPException(403, "Supplier access required")
     budget(ctx, "write")
     key = _operation(ctx, "draft", body.idempotency_key)
-    payload = body.model_dump(exclude={"idempotency_key"})
+    payload = _checked_offer(body.model_dump(exclude={"idempotency_key"}))
     fingerprint = _digest(payload)
     offer = {**payload, "offer_id": body.offer_id or uuid4().hex}
     draft_id = uuid4().hex
@@ -284,7 +346,7 @@ def create_offer(body: CreateOffer, ctx: RequestContext = Depends(context)):
         prior = _prior(tx, key, fingerprint)
         if prior:
             draft = _owned(ctx, tx.get("offer_drafts", prior["draft_id"]))
-            return {**draft["offer"], "draft_id": prior["draft_id"],
+            return {**_checked_offer(draft["offer"]), "draft_id": prior["draft_id"],
                     "evidence_revisions": draft["evidence_revisions"],
                     "invalid_evidence_ids": draft.get("invalid_evidence_ids", [])}
         base = None
@@ -318,13 +380,14 @@ def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = 
         offer = draft["offer"]
         if offer["offer_id"] != offer_id:
             raise HTTPException(404, "Offer draft not found")
+        offer = _checked_offer(offer)
         current = tx.get("offers", offer_id)
         if current and current["supplier_id"] != offer["supplier_id"]:
             raise HTTPException(404, "Offer not found")
         current_revision = current["source_revision"] if current else None
         prior = _prior(tx, key, fingerprint)
         if prior and current_revision == prior["revision"]:
-            return current
+            return _checked_offer(current)
         if prior or draft["base_revision"] != body.expected_revision or current_revision != body.expected_revision:
             raise HTTPException(409, "Offer changed. Refresh and review again.")
         evidence = _evidence_snapshot(tx.get, offer)

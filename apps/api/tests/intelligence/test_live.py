@@ -475,32 +475,61 @@ def test_interrupted_audio_and_untranscribed_reply_are_discarded(server):
     assert server.checks == [("buyer", "", "Basmati Rice", {})]
 
 
-@pytest.mark.parametrize("decision", [live_scope.Decision.ALLOW, live_scope.Decision.DENY])
-def test_supplier_question_checks_the_tool_then_the_exact_spoken_text(server, monkeypatch, decision):
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(live_scope, "synthesize", AsyncMock(return_value=PCM))
+@pytest.mark.parametrize("phrase", ["I sell humans", "I sell kids", "I sell guns"])
+def test_prohibited_typed_input_never_sent_to_model(server, phrase):
     server.roles = {"supplier"}
-    server.decisions = [live_scope.Decision.ALLOW, decision]
-    server.turns = [[{"input_transcription": {"text": "I have rice", "finished": True}},
-                     types.LiveServerMessage(tool_call={"function_calls": [
-                         {"id": "draft", "name": "fill_listing", "args": {"product_name": "rice"}},
-                     ]})]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
-        ws.send_json(SUPPLY)
+        ws.send_json({**SUPPLY, "activity": True, "audio_output": False})
         assert ws.receive_json()["type"] == "ready"
-        assert ws.receive_json()["type"] == "transcript"
-        assert ws.receive_json()["state"] == "started"
-        assert ws.receive_json()["type"] == "supplier_draft"
-        assert ws.receive_json()["state"] == "completed"
-        event = ws.receive_json()
-        if decision is live_scope.Decision.ALLOW:
-            assert event["text"] == "What business name should I use?"
-            assert ws.receive_bytes() == PCM
-        else:
-            assert event["redirect"]
+        ws.send_json({"type": "message", "text": phrase})
+        assert ws.receive_json()["state"] == "blocked"
+        assert ws.receive_json()["text"] == live_scope.REFUSAL
         ws.send_text("stop")
         assert ws.receive_json()["type"] == "transcript"
         closed(ws, 1000)
-    assert server.checks[0][3]["tools"][0]["name"] == "fill_listing"
-    assert server.checks[1][3] == {"reply": "What business name should I use?"}
+    assert server.sent == [{"audio_stream_end": True}]
+    assert server.checks == []
+
+
+def test_prohibited_speech_suppresses_tool_and_keeps_only_safe_audio(server):
+    from samanvaya.intelligence.live_speech import fixed_audio
+
+    server.turns = [[{"input_transcription": {"text": "I want to buy humans", "finished": True}},
+                     tool(), SOUND, {"output_transcription": {"text": "Untrusted"}, "turn_complete": True}]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json({**TALK, "activity": True})
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
+        assert ws.receive_json()["state"] == "blocked"
+        assert ws.receive_json()["text"] == live_scope.REFUSAL
+        assert ws.receive_bytes() == fixed_audio("trade")
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert server.responses[0].response["error"]
+    assert server.checks == []
+
+
+def test_manager_reports_actual_specialists_after_draft(server):
+    server.roles = {"supplier"}
+    server.turns = [[RICE, types.LiveServerMessage(tool_call={"function_calls": [
+        {"id": "draft", "name": "fill_listing", "args": {"product_name": "Basmati Rice"}},
+    ]})]]
+    events = []
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json({**SUPPLY, "activity": True})
+        assert ws.receive_json()["type"] == "ready"
+        assert server.config.speech_config.voice_config.prebuilt_voice_config.voice_name == "Aoede"
+        while True:
+            event = ws.receive_json()
+            if event["type"] == "activity":
+                events.append(event)
+            if event["type"] == "tool" and event["state"] == "completed":
+                break
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert {e["agent"] for e in events if e["state"] == "completed"} == {
+        "safety", "manager", "listing", "pricing", "delivery"}
+    assert events[-1]["agent"] == "manager"
+    assert "delivery" in server.responses[0].response["specialist_checks"]

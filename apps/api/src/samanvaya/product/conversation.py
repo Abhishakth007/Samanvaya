@@ -8,7 +8,7 @@ from decimal import Decimal, localcontext
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import sourcing, supplier
+from . import delivery, sourcing, supplier, trade_policy
 from .access import require_role
 from .evidence_policy import checked_evidence_labels, evidence_label
 from .matching import matches_product, product_terms, spoken_unit, units_match
@@ -158,6 +158,8 @@ def _details(ctx: RequestContext, rows: list[dict], fields: dict, versions=None)
     for i, offer in enumerate(rows[:_LIMIT], 1):
         records = _evidence(ctx, offer, versions)
         item = {k: offer.get(k) for k in (*_CARD, "observed_at", "published_at", "expires_at")}
+        item["attributes"] = delivery.public_attributes(offer.get("attributes", {}))
+        item.update(delivery.resolve(offer, fields.get("destination", "")).details())
         if offer.get("marketplace"):
             item["marketplace"] = True
         item.update(unit_price=_cost(offer, "1"), evidence_count=len(records), evidence=records[:2])
@@ -182,9 +184,15 @@ def _preview_summary(offers: list[dict], count: int, fields: dict) -> str:
                     f"{first['currency']} {first['base_total']}.")
     elif first.get("sufficient_stock") is False:
         summary += " The first listing has less than the requested quantity."
+    if fields.get("destination"):
+        summary += " " + delivery.resolve(first, fields["destination"]).summary()
     summary += " Stock is time-sensitive. Confirm availability, freight, taxes and delivery."
     if any(offer["evidence_count"] for offer in offers):
         summary += " Evidence authenticity is unverified."
+    if not fields.get("destination"):
+        summary += " Which city, state or region, and country should we deliver to?"
+    elif not fields.get("deadline"):
+        summary += " When does it need to arrive?"
     return summary
 
 
@@ -209,6 +217,13 @@ class Conversation:
             raise ValueError("Invalid conversation tool or fields.")
         lookup = name == "lookup_catalogue"
         self._reviewable = []
+        if sourcing._prohibited_request(args):
+            self._fields.clear()
+            self._basis.clear()
+            await self.emit({"type": "notice", "message": trade_policy.REFUSAL})
+            return {"status": "refused", "summary": trade_policy.REFUSAL,
+                    "error": trade_policy.REFUSAL, "offers": [], "match_count": 0,
+                    "missing": [], "invalid": {"product": trade_policy.REFUSAL}}
         patch = {}
         for key, value in args.items():
             if key == "required_evidence":
@@ -244,6 +259,10 @@ class Conversation:
         rows = []
         if 0 < len(product) <= 500 and product_terms(product):
             rows = await run_in_threadpool(_catalogue, self.ctx, product)
+        destination = self._fields.get("destination", "")
+        available = [row for row in rows if delivery.resolve(row, destination).status != "unsupported"]
+        unsupported = bool(rows and not available)
+        rows = available
         candidates = [row for row in rows if _compatible(row, self._fields)]
         fields = self._infer(candidates)
         body, missing, invalid = _validate(fields)
@@ -255,12 +274,19 @@ class Conversation:
             fields.pop("quantity", None)
         offers = await run_in_threadpool(_details, self.ctx, rows, fields)
         summary = _preview_summary(offers, len(rows), fields)
+        if unsupported:
+            summary = ("The matching suppliers don’t deliver to this destination. "
+                       "Is there another delivery location you can use?")
         if not product or "product" in invalid:
             summary = "Which product do you need?"
         else:
             cards = [{k: item[k] for k in (*_CARD, "evidence_count", "marketplace") if k in item}
                      for item in offers]
-            for card, row in zip(cards, rows):
+            for card, row, item in zip(cards, rows, offers):
+                if item["attributes"]:
+                    card.update({k: item[k] for k in (
+                        "attributes", "delivery_route", "delivery_status", "delivery_days",
+                    )})
                 if card.get("marketplace"):
                     card["offer_id"] = row["offer_id"]
             await self.emit({"type": "catalogue", "product": product, "offers": cards,
@@ -313,7 +339,14 @@ class Conversation:
                         f"{first['currency']} {first['base_total']}. Stock is time-sensitive.")
             if "evidence authenticity" in proposal["unresolved_fields"]:
                 summary += " Evidence authenticity is unverified."
-        await self.emit({"type": "search_result", "requirement": req, "proposal": proposal,
+        # The voice event also carries the entire shortlist, including rows beyond
+        # the spoken preview. Keep arbitrary supplier attributes off this channel.
+        public_rows = [
+            {**row, "attributes": delivery.public_attributes(row.get("attributes", {}))}
+            for row in rows
+        ]
+        await self.emit({"type": "search_result", "requirement": req,
+                         "proposal": {**proposal, "offers": public_rows},
                          "summary": summary})
         self._reviewable = [{"run_id": rid, "offer_id": row["offer_id"]} for row in rows]
         return {"status": "completed", "summary": summary, "offers": offers,

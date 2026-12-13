@@ -1,9 +1,10 @@
 import { token } from './api';
 import { MicrophoneGate } from './microphoneGate';
-import type { ConversationEvent, SupplierDraftEvent } from './Voice';
+import type { ConversationEvent, LiveActivity, SupplierDraftEvent } from './Voice';
 
 const listingFields = ['supplier_name', 'product_name', 'quantity', 'unit', 'price',
-  'currency', 'profile_id', 'lead_days', 'expires_on'] as const;
+  'currency', 'profile_id', 'lead_days', 'expires_on', 'origin_city', 'origin_state', 'origin_country',
+  'interstate', 'interstate_days', 'international', 'international_days', 'export_countries'] as const;
 export type ListingField = typeof listingFields[number];
 
 function isListingSnapshot(value: SupplierDraftEvent) {
@@ -21,7 +22,7 @@ type Callbacks = {
   caption: (line: Caption) => void;
   speaking: (active: boolean) => void;
   dictation: (text: string) => void;
-  event: (event: ConversationEvent | SupplierDraftEvent) => void;
+  event: (event: ConversationEvent | SupplierDraftEvent | LiveActivity) => void;
   done: (error: string) => void;
 };
 
@@ -57,30 +58,12 @@ export type Recognizer = new () => Recognition;
 
 class Playback {
   private sources = new Set<AudioBufferSourceNode>();
-  private redirect?: SpeechSynthesisUtterance;
   private next = 0;
   constructor(private audio: AudioContext, private speaking: (active: boolean) => void) {}
 
-  get active() { return this.sources.size > 0 || !!this.redirect; }
-
-  speakRedirect(text: string) {
-    this.interrupt();
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
-    // Only fixed server redirects may use speech synthesis. Captions always work.
-    const speech = this.redirect = new SpeechSynthesisUtterance(text);
-    speech.lang = 'en-IN';
-    speech.onend = speech.onerror = () => {
-      if (this.redirect === speech) {
-        this.redirect = undefined;
-        this.speaking(false);
-      }
-    };
-    this.speaking(true);
-    try { window.speechSynthesis.speak(speech); } catch { this.interrupt(); }
-  }
+  get active() { return this.sources.size > 0; }
 
   play(bytes: ArrayBuffer) {
-    if (this.redirect) this.interrupt();
     if (!bytes.byteLength || bytes.byteLength % 2) return;
     const pcm = new DataView(bytes);
     const buffer = this.audio.createBuffer(1, pcm.byteLength / 2, 24000);
@@ -94,18 +77,13 @@ class Playback {
     };
     if (!this.sources.size) this.speaking(true);
     this.sources.add(source);
-    // Leave a short cushion for jitter only when the queue runs dry.
-    const when = this.next > this.audio.currentTime ? this.next : this.audio.currentTime + .08;
+    // Absorb variations in transport and policy timing without pausing between buffers.
+    const when = this.next > this.audio.currentTime ? this.next : this.audio.currentTime + .28;
     source.start(when);
     this.next = when + buffer.duration;
   }
 
   interrupt() {
-    if (this.redirect) {
-      this.redirect = undefined;
-      window.speechSynthesis.cancel();
-      this.speaking(false);
-    }
     for (const source of this.sources) source.stop();
     if (this.sources.size) this.speaking(false);
     this.sources.clear();
@@ -266,7 +244,7 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       if (!disposed) ws.send(JSON.stringify({
-        wid, token: credential, conversation: true, side: side === 'supplier' ? side : undefined,
+        wid, token: credential, conversation: true, activity: true, side: side === 'supplier' ? side : undefined,
         audio_output: mode === 'text' ? false : undefined,
       }));
     };
@@ -289,15 +267,16 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
           case 'assistant':
           case 'transcript':
             if (typeof message.text !== 'string' || typeof message.final !== 'boolean') break;
-            if (message.type === 'transcript' && message.text && playback?.active) playback.interrupt();
             callbacks.caption(message);
-            if (!finishing && message.type === 'assistant' && message.redirect === true && message.final) {
-              playback?.speakRedirect(message.text);
-            }
             break;
           case 'interrupted':
             playback?.interrupt();
             callbacks.caption({ type: 'assistant', text: '', final: true });
+            break;
+          case 'activity':
+            if (['manager', 'safety', 'catalogue', 'listing', 'delivery', 'evidence', 'pricing'].includes(message.agent)
+                && ['started', 'completed', 'failed', 'blocked'].includes(message.state)
+                && typeof message.tool === 'string' && typeof message.label === 'string') callbacks.event(message);
             break;
           case 'supplier_draft':
             if (side === 'supplier' && isListingSnapshot(message)) callbacks.event(message);

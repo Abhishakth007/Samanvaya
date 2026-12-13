@@ -61,6 +61,103 @@
 }
 @keyframes sv-turn { to { transform: rotate(1turn); } }
 
+/* Keep the conversation team's commands in reach of the composer. */
+.sv-team {
+  container-type: inline-size;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 12% 70%, #20484f, transparent 55%), #0c222b;
+  color: #c8dfdf;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding-inline: 12px;
+}
+.sv-team b { color: #f4fcfb; font-size: 14px; font-weight: 650; }
+.sv-standby, .sv-portraits, .sv-team-head, .sv-team-stage, .sv-actors, .sv-command-line, .sv-pending {
+  display: flex;
+  align-items: center;
+}
+.sv-standby { gap: 14px; padding-block: 9px; }
+.sv-portraits { flex: none; isolation: isolate; }
+.sv-portraits img { display: block; width: clamp(32px, 12cqw, 49px); }
+.sv-portraits img + img { margin-left: -12px; }
+.sv-portraits img:nth-child(2) { z-index: 1; scale: 1.14; }
+.sv-team-head { gap: 3px 10px; flex-wrap: wrap; min-height: 39px; border-bottom: 1px solid #c2ebe325; }
+.sv-team-head span { font-size: 12px; color: #b6ced0; }
+.sv-team-head [data-live="true"], .sv-actors [data-working="true"] { color: #86f4d4; }
+.sv-team-head [data-live="true"]::before, .sv-pending > div::before {
+  display: inline-block;
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 2px 0;
+  border-radius: 50%;
+  background: #86f4d4;
+  box-shadow: 0 0 8px #76efc885;
+}
+.sv-voice .sv-team-head button {
+  margin-left: auto;
+  background: transparent;
+  padding: 3px;
+  border: 0;
+  font-size: 12px;
+  color: #c5e4e3;
+}
+.sv-voice .sv-team-head button:enabled:hover { color: white; background: #335058; }
+.sv-voice .sv-team :focus-visible { outline: 2px solid #ffd090; outline-offset: -2px; }
+.sv-team-head [aria-expanded="true"] svg { transform: rotate(180deg); }
+.sv-team-stage { gap: 10px; padding-block: 9px 11px; }
+.sv-actors {
+  flex: none;
+  gap: 3px;
+  font-weight: 600;
+  font-size: 12px;
+  background: radial-gradient(#89cfbf36 .8px, transparent 1px) center / 12px 12px;
+}
+.sv-team-stage[data-group="true"] { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr); }
+.sv-team-stage[data-group="true"] .sv-actors { justify-content: space-evenly; flex-wrap: wrap; }
+.sv-seat { display: flex; flex-direction: row-reverse; align-items: center; gap: 3px; }
+.sv-actors svg { color: #85ddcf; margin-bottom: 12px; }
+.sv-actors svg[data-return="true"] { transform: rotate(180deg); }
+.sv-actor { text-align: center; min-width: 58px; color: #f2fbfc; }
+.sv-actor[data-state="failed"] { color: #ffafa1; }
+.sv-actor[data-state="blocked"] { color: #ffce84; }
+.sv-actor :is(canvas, img) { display: block; width: 54px; height: 54px; margin: 0 auto; }
+.sv-actor[data-working="true"] :is(canvas, img) { filter: drop-shadow(0 0 7px #71edc75e); }
+.sv-command { --state: #8be4c5; }
+.sv-command[data-state="started"] { --state: #a3d7ff; }
+.sv-command[data-state="blocked"] { --state: #ffce84; }
+.sv-command[data-state="failed"] { --state: #ffafa1; }
+.sv-command-line { gap: 2px 8px; flex-wrap: wrap; margin-bottom: 3px; }
+.sv-command-line span { font-size: 12px; font-weight: 650; color: var(--state); }
+.sv-team code { color: #b4f4e2; font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.sv-pending { flex-wrap: wrap; gap: 4px 14px; padding-bottom: 9px; font-size: 12px; max-height: 72px; overflow: auto; }
+.sv-voice .sv-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(205px, 30vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #63918d transparent;
+}
+.sv-history li { border-top: 1px solid #c2ebe325; padding: 8px 5px; }
+@container (width < 390px) {
+  .sv-team-stage:has(.sv-seat + .sv-seat) { display: grid; gap: 6px; }
+  .sv-actors { justify-content: space-evenly; flex-wrap: wrap; }
+  .sv-actors svg { margin-bottom: 0; }
+  .sv-seat { flex: 1 0 auto; justify-content: center; }
+  .sv-seat:not(:only-child) .sv-actor { display: flex; align-items: center; gap: 2px; }
+  .sv-seat:not(:only-child) :is(canvas, img) { width: 36px; height: 36px; }
+  .sv-actor { min-width: 0; }
+  .sv-team-head { gap: 2px 6px; }
+}
+@container (width < 255px) {
+  .sv-team-head { padding-top: 5px; }
+  .sv-team-head b { width: 100%; }
+  .sv-portraits img:not(:nth-child(2)) { display: none; }
+  .sv-portraits img:nth-child(2) { margin-left: 0; }
+}
+
 .sv-voice button {
   display: inline-flex;
   align-items: center;

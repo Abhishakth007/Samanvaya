@@ -64,13 +64,15 @@ export function stockText(p: Product) {
 
 // The preview is deliberately limited to the fields shared across workspaces.
 export function marketplaceDetails(offer: Offer): Fields {
+  const delivery = deliveryDetails(offer);
+  const showDelivery = deliveryKeys.some(key => Object.hasOwn(offer.attributes, key));
   return {
     Supplier: offer.supplier_name,
     Product: offer.product_name,
     Profile: label(offer.profile_id) + ' v1',
     Stock: stockText(offer),
     'Unit price': money(offer) + ' per ' + offer.unit,
-    'Lead time': offer.lead_days == null ? 'Unknown' : offer.lead_days + (offer.lead_days === 1 ? ' day' : ' days'),
+    ...(showDelivery ? delivery : { 'Lead time': delivery['Local lead time'] }),
     Observed: stamp(offer.observed_at),
     Published: stamp(offer.published_at),
     Expires: stamp(offer.expires_at),
@@ -114,7 +116,62 @@ export function toFields(rows: Pair[]) {
     throw Error('Use a different name for each field.');
   return Object.fromEntries(entries) as Fields;
 }
-export type Edit = {
+export const deliveryLabels = {
+  origin_city: 'City', origin_state: 'State or province', origin_country: 'Country',
+  interstate: 'Interstate delivery', interstate_days: 'Interstate delivery time',
+  international: 'International delivery', international_days: 'International delivery time',
+  export_countries: 'Destination countries',
+};
+type DeliveryKey = keyof typeof deliveryLabels;
+const deliveryKeys = Object.keys(deliveryLabels) as DeliveryKey[];
+export function otherAttributes(attributes: Fields) {
+  return Object.fromEntries(Object.entries(attributes).filter(([key]) => !Object.hasOwn(deliveryLabels, key)));
+}
+
+// Keep delivery out of the free-form editor. Only the API boundary uses attributes.
+function deliveryValues(attributes: Fields) {
+  const delivery = {} as Record<DeliveryKey, string>;
+  for (const key of deliveryKeys) delivery[key] = attributes[key] ?? '';
+  for (const route of ['interstate', 'international'] as const) delivery[route] = delivery[route].trim().toLowerCase();
+  return delivery;
+}
+function editAttributes(attributes: Fields) {
+  return { ...deliveryValues(attributes), rows: pairs(otherAttributes(attributes)) };
+}
+
+function validPlace(text: string) {
+  return /^[\p{L}\p{M} .’'&-]{1,100}$/u.test(text) && /\p{L}/u.test(text) &&
+    !/^(unknown|unspecified|unconfirmed|none|tbd|all)$/i.test(text);
+}
+function validDays(text: string) {
+  return /^\d{1,5}$/.test(text) && Number(text) <= 36500;
+}
+
+export function deliveryDetails({ attributes, lead_days }: Pick<Product, 'attributes' | 'lead_days'>) {
+  // Old custom fields might contain addresses or contact details under a place key.
+  const safePlace = (text: string) => validPlace(text) &&
+    !/\b(contact|phone|mobile|whatsapp|email|address|street|road|floor|apartment|warehouse|plot|pincode|private|secret)\b|[a-z]{2,}\.[a-z]{2,}/i.test(text);
+  const { origin_city, origin_state, origin_country, interstate, international, export_countries } = deliveryValues(attributes);
+  const days = (n: number) => n + (n === 1 ? ' day' : ' days');
+  function route(status: string, time: string) {
+    if (status === 'no') return 'No';
+    if (status !== 'yes') return 'Unknown';
+    return 'Yes · ' + (validDays(time) ? days(Number(time)) : 'Timing unknown');
+  }
+  const countries = export_countries.trim();
+  return {
+    'Ships from': [origin_city, origin_state, origin_country].filter(safePlace).join(', ') || 'Unknown',
+    'Local lead time': lead_days == null ? 'Unknown' : days(lead_days),
+    Interstate: route(interstate, attributes.interstate_days),
+    International: route(international, attributes.international_days),
+    ...(international === 'yes' && {
+      Destinations: countries.toLowerCase() === 'all' ? 'All countries' :
+        countries.split(',').every(c => safePlace(c.trim())) ? countries : 'Unknown',
+    }),
+  };
+}
+
+export type Edit = Record<DeliveryKey, string> & {
   publishKey: string;
   product_name: string;
   supplier_name: string;
@@ -136,9 +193,41 @@ export function startEdit(name: string, p?: Offer): Edit {
     quantity: p?.quantity ?? '', unit: p?.unit ?? 'piece', price: p ? priceText(p.price_minor, p.currency) : '',
     currency: p?.currency ?? 'INR', lead_days: p?.lead_days?.toString() ?? '',
     observed_at: localTime(p?.observed_at ?? null), expires_at: localTime(p?.expires_at ?? null),
-    evidence_ids: p?.evidence_ids ?? [], rows: pairs(p?.attributes ?? {}),
+    evidence_ids: p?.evidence_ids ?? [], ...editAttributes(p?.attributes ?? {}),
   };
 }
+
+function offerAttributes(edit: Edit) {
+  if (edit.rows.some(row => row.value.trim() && Object.hasOwn(deliveryLabels, row.key.trim().toLowerCase())))
+    throw Error('Use the delivery section for location and shipping fields.');
+  const delivery: Fields = {};
+  for (const key of ['origin_city', 'origin_state', 'origin_country'] as const) {
+    const place = edit[key].trim();
+    if (place && !validPlace(place)) throw Error('Check ' + deliveryLabels[key].toLowerCase() + '. Use a place name up to 100 characters or leave it blank.');
+    delivery[key] = place;
+  }
+  for (const route of ['interstate', 'international'] as const) {
+    const days = `${route}_days` as const;
+    const coverage = edit[route].trim().toLowerCase();
+    if (coverage && coverage !== 'yes' && coverage !== 'no')
+      throw Error('Choose Yes, No or Unknown for ' + route + ' delivery.');
+    delivery[route] = coverage;
+    if (coverage !== 'yes') continue;
+    const time = edit[days].trim();
+    if (!validDays(time))
+      throw Error('Enter ' + route + ' delivery time in whole days from 0 to 36,500.');
+    delivery[days] = time;
+    if (route === 'international') {
+      const countries = edit.export_countries.split(',').map(country => country.trim());
+      const all = countries.length === 1 && countries[0].toLowerCase() === 'all';
+      if (!all && !countries.every(validPlace))
+        throw Error('Enter destination countries separated by commas or enter “all” on its own.');
+      delivery.export_countries = all ? 'all' : countries.join(', ');
+    }
+  }
+  return toFields([...edit.rows, ...pairs(delivery)]);
+}
+
 export function productInput(edit: Edit, supplier_id: string, original?: Offer): Product {
   const clean = (s: string) => s.trim();
   const { profile_id, quantity, lead_days, evidence_ids } = edit;
@@ -160,7 +249,7 @@ export function productInput(edit: Edit, supplier_id: string, original?: Offer):
     supplier_id, supplier_name: clean(edit.supplier_name), product_name: clean(edit.product_name),
     profile_id, quantity, unit: clean(edit.unit), price_minor: minorUnits(clean(edit.price), currency),
     currency, lead_days: lead_days ? Number(lead_days) : null, observed_at, expires_at,
-    evidence_ids, attributes: toFields(edit.rows),
+    evidence_ids, attributes: offerAttributes(edit),
   };
 }
 
@@ -206,7 +295,8 @@ export function parseCsv(text: string, supplierId: string, name: string): Import
       product_name: data.product_name.replaceAll('\n', ' '), quantity: data.quantity,
       unit: data.unit?.replaceAll('\n', ' ') || 'piece', price: data.price, currency: data.currency?.toUpperCase() || 'INR',
       profile_id: profile as Profile, lead_days: data.lead_days ?? '',
-      rows: keys.filter(key => key.startsWith('attribute.')).map(key => ({ key: key.slice(10), value: data[key] })),
+      ...editAttributes(Object.fromEntries(keys.filter(key => key.startsWith('attribute.'))
+        .map(key => [key.slice(10), data[key]]))),
     };
     let issue = '';
     try {

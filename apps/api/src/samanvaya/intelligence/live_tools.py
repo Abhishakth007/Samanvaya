@@ -8,6 +8,7 @@ from google.genai import types
 from pydantic import ValidationError
 
 from ..product.ports import RequestContext
+from .live_activity import review_result
 from .observability import record_model_operation, start_timer
 
 MAX_CALLS = 12
@@ -21,6 +22,8 @@ repeat known details to search. Use the tools during this conversation.
 - If a buyer names a product or asks about stock or suppliers without a full request,
   call lookup_catalogue once for the complete turn. Say the supplier, recorded stock, unit price, currency
   and lead time first, then ask one missing question. A listing isn't confirmed delivery.
+  Use delivery_days for a specific destination. Local lead_days never promises interstate
+  or international arrival. Ask for a state and country when coverage is unconfirmed.
 - Once you have product, quantity, destination and needed-by date, call search_offers now.
   Use it again on changes, e.g. 'what about 80 instead?'. Carry forward other constraints.
   Preserve exact product specifications, negations and unit case. Do not infer profile from
@@ -139,6 +142,7 @@ class LiveTools:
             if current != self.ctx:
                 raise HTTPException(403)
             result = await self.conversation.call(name, args)
+            result = await review_result(name, result, self.emit)
         except BaseException as exc:
             record_model_operation(name, started, error=exc)
             raise
@@ -190,6 +194,6 @@ class LiveTools:
             responses = [r for r in responses if r.id not in self.cancelled]
             self.pending.difference_update(call.id for call in calls)
             if responses:
-                if on_result and len(calls) == len(responses) == 1:
+                if on_result and len(responses) == len(calls) == 1:
                     on_result(responses[0])
                 await session.send_tool_response(function_responses=responses)

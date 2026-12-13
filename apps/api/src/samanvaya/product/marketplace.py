@@ -1,17 +1,42 @@
 """Explicit public projections. No fetches of another workspace's catalogue or files."""
 
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 
+from .delivery import public_attributes
 from .ports import RequestContext
 from .store import Transaction, store
+from .trade_policy import prohibited_trade
 
 PUBLIC_FIELDS = (
     "supplier_name", "product_name", "profile_id", "profile_version", "quantity", "unit",
     "price_minor", "currency", "lead_days", "observed_at", "published_at", "expires_at",
 )
 INDEX = "_marketplace"
+
+# Legacy free-form attributes can contain contact details even under a place key.
+_PRIVATE_LOCATION = re.compile(
+    r"\b(?:contact|phone|mobile|whatsapp|email|address|street|road|floor|apartment|"
+    r"warehouse|plot|pincode|private|secret)\b|[a-z]{2,}\.[a-z]{2,}", re.I,
+)
+
+
+def _facts(source: dict) -> dict | None:
+    """Apply the same public boundary on index writes and historical reads."""
+    raw = source.get("attributes")
+    attrs = raw if isinstance(raw, dict) else {}
+    if any(prohibited_trade(value) for value in (
+        source.get("product_name"), source.get("unit"), source.get("supplier_name"),
+        *attrs.keys(), *attrs.values(),
+    )):
+        return None
+    delivery = public_attributes(attrs)
+    return {
+        **{k: source.get(k) for k in PUBLIC_FIELDS},
+        "attributes": {k: v for k, v in delivery.items() if not _PRIVATE_LOCATION.search(v)},
+    }
 
 
 def _key(*parts: str) -> str:
@@ -39,7 +64,8 @@ def existing_affiliates(tx: Transaction, sid: str) -> list[str]:
 def sync(tx: Transaction, source: dict):
     """Write a small allowlist of supplier facts in the publication transaction."""
     oid = "market_" + _key(tx.wid, source["offer_id"])
-    if not source.get("marketplace"):
+    facts = _facts(source) if source.get("marketplace") else None
+    if facts is None:
         tx.remove_listing(oid)
         return
     actors = {_key(uid) for uid in (source.get("published_by"), source.get("drafted_by"),
@@ -49,7 +75,7 @@ def sync(tx: Transaction, source: dict):
         "id": oid, "origin": _key(tx.wid), "actors": sorted(actors),
         "seller": _seller(tx.wid, source["supplier_id"]),
         "revision": _key(oid, source["source_revision"]),
-        "facts": {k: source.get(k) for k in PUBLIC_FIELDS},
+        "facts": facts,
     })
 
 
@@ -74,15 +100,16 @@ def _public(ctx: RequestContext, doc: dict, excluded: set[str], now: datetime) -
     if (doc["origin"] == _key(ctx.workspace_id) or doc["seller"] in excluded
             or _key(ctx.uid) in doc["actors"]):
         return None
-    facts = doc["facts"]
-    if (Decimal(facts["quantity"]) <= 0 or datetime.fromisoformat(facts["published_at"]) > now
+    facts = _facts(doc["facts"])
+    if (facts is None or Decimal(facts["quantity"]) <= 0
+            or datetime.fromisoformat(facts["published_at"]) > now
             or facts.get("observed_at") and datetime.fromisoformat(facts["observed_at"]) > now
             or facts.get("expires_at") and datetime.fromisoformat(facts["expires_at"]) <= now):
         return None
     return {
-        **{k: facts[k] for k in PUBLIC_FIELDS},
+        **facts,
         "marketplace": True, "offer_id": doc["id"], "supplier_id": doc["seller"],
-        "source_revision": doc["revision"], "attributes": {}, "evidence_ids": [],
+        "source_revision": doc["revision"], "evidence_ids": [],
         "evidence_revisions": {},
     }
 

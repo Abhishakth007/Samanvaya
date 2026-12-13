@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from starlette.concurrency import run_in_threadpool
 
 from ..intelligence.service import AgentServiceImpl
-from . import marketplace
+from . import delivery, marketplace, supplier, trade_policy
 from .access import budget, context, own_supply as _own_supply, require_role, personal
 from .evidence_policy import checked_evidence_labels, evidence_label
 from .matching import matches_product, product_terms, units_match
@@ -119,7 +119,22 @@ def _changed():
     return HTTPException(409, "Requirements or supplier information changed. Run a new search.")
 
 
+def _prohibited_request(fields):
+    evidence = fields.get("required_evidence", [])
+    values = [fields.get(key) for key in ("product_query", "product", "unit", "destination")]
+    if isinstance(evidence, list):
+        values.extend(evidence)
+    return any(trade_policy.prohibited_trade(value) for value in values if isinstance(value, str))
+
+
+def _allowed_request(requirement):
+    if _prohibited_request(requirement):
+        raise HTTPException(422, trade_policy.REFUSAL)
+    return requirement
+
+
 def _check_request(tx, ctx, requirement):
+    _allowed_request(requirement)
     item = tx.get("requests", requirement["request_id"])
     if not item or item["uid"] != ctx.uid or item["requirement"] != requirement:
         raise _changed()
@@ -130,9 +145,10 @@ def _check_request(tx, ctx, requirement):
 @router.post("/requests")
 def create_request(body: RequestInput, ctx: RequestContext = Depends(context)):
     require_role(ctx, "buyer")
+    fields = _allowed_request(body.model_dump())
     budget(ctx, "write")
     rid = uuid4().hex
-    req = dict(body.model_dump(), request_id=rid, requirement_version=1)
+    req = dict(fields, request_id=rid, requirement_version=1)
     store.put(ctx.workspace_id, "requests", rid, {"uid": ctx.uid, "requirement": req})
     return req
 
@@ -141,20 +157,21 @@ def create_request(body: RequestInput, ctx: RequestContext = Depends(context)):
 def current_request(request_id: ID, ctx: RequestContext = Depends(context)):
     """Recover the buyer's saved version after an interrupted edit."""
     require_role(ctx, "buyer")
-    return _owned(ctx, store.get(ctx.workspace_id, "requests", request_id))["requirement"]
+    req = _owned(ctx, store.get(ctx.workspace_id, "requests", request_id))["requirement"]
+    return _allowed_request(req)
 
 
 @router.patch("/requests/{request_id}")
 def update_request(request_id: ID, body: UpdateInput, ctx: RequestContext = Depends(context)):
     require_role(ctx, "buyer")
+    fields = _allowed_request(body.model_dump(exclude={"expected_version"}))
     budget(ctx, "write")
 
     def update(tx):
         old = _owned(ctx, tx.get("requests", request_id))
         if old["requirement"]["requirement_version"] != body.expected_version:
             raise _changed()
-        req = body.model_dump(exclude={"expected_version"})
-        req.update(request_id=request_id, requirement_version=body.expected_version + 1)
+        req = dict(fields, request_id=request_id, requirement_version=body.expected_version + 1)
         tx.put("requests", request_id, {"uid": ctx.uid, "requirement": req})
         return req
 
@@ -189,7 +206,7 @@ def create_run(body: RunInput, ctx: RequestContext = Depends(context)):
         prior = tx.get("idempotency", key)
         if prior:
             run = _owned(ctx, tx.get("runs", prior["run_id"]))
-            req = run["requirement"]
+            req = _allowed_request(run["requirement"])
             if (req["request_id"], req["requirement_version"]) != (
                 body.request_id, body.requirement_version
             ):
@@ -197,6 +214,7 @@ def create_run(body: RunInput, ctx: RequestContext = Depends(context)):
             return {"run_id": run["run_id"], "status": run["status"]}
 
         req = _owned(ctx, tx.get("requests", body.request_id))["requirement"]
+        _allowed_request(req)
         if req["requirement_version"] != body.requirement_version or _end(req["deadline"]) <= _now():
             raise _changed()
         run = {"run_id": rid, "status": "planned", "seq": 0, "uid": ctx.uid, "requirement": req}
@@ -230,6 +248,7 @@ def _published(item, req, wid):
         and item.get("status", "published") == "published" and item.get("published_at")
         and item.get("source_revision") and item.get("profile_id") == req["profile_id"]
         and item.get("profile_version", 1) == req["profile_version"]
+        and not supplier._prohibited_offer(item)
     )
 
 
@@ -245,10 +264,15 @@ def _project(data, fields):
     return {key: data[key] for key in fields if key in data}
 
 
-def _buyer_offer(row):
+def _buyer_offer(row, route: delivery.Delivery):
     projected = _project(row, _OFFER_FIELDS)
     if row["offer_id"].startswith("market_"):
         projected["marketplace"] = True
+        projected["attributes"] = delivery.public_attributes(row.get("attributes", {}))
+    # Preserve the original offer shape for legacy records and bind any resolved
+    # estimate into the proposal hash, including for marketplace revalidation.
+    if delivery.DELIVERY_KEYS.intersection(projected.get("attributes", {})):
+        projected.update(route.details())
     return projected
 
 
@@ -260,6 +284,7 @@ class SourcingGateway:
         self.requirement = requirement
         self.run_id = run_id
         self.offers = {}
+        self.excluded_routes = 0
         self.evidence = {}
         self._searched = False
 
@@ -274,13 +299,25 @@ class SourcingGateway:
         if not self._searched:
             rows = await run_in_threadpool(store.list, self.ctx.workspace_id, "offers")
             rows.extend(await run_in_threadpool(marketplace.discover, self.ctx))
-            self.offers = {
-                row["offer_id"]: _buyer_offer(row)
-                for row in rows if _published(row, requirement, self.ctx.workspace_id)
-                and not _own_supply(self.ctx, row)
-            }
+            terms = product_terms(requirement["product_query"])
+            for row in rows:
+                if (not _published(row, requirement, self.ctx.workspace_id)
+                        or _own_supply(self.ctx, row)):
+                    continue
+                route = delivery.resolve(row, requirement["destination"])
+                if route.status == "unsupported":
+                    if matches_product(row, terms):
+                        self.excluded_routes += 1
+                    continue
+                self.offers[row["offer_id"]] = _buyer_offer(row, route)
             self._searched = True
-        return deepcopy(list(self.offers.values()))
+        # Only the ranking tool's working copy uses the destination estimate in
+        # its lead-time slot. Keep the supplier's local lead_days on the record.
+        candidates = deepcopy(list(self.offers.values()))
+        for offer in candidates:
+            if offer.get("delivery_days") is not None:
+                offer["lead_days"] = offer["delivery_days"]
+        return candidates
 
     async def read_evidence(self, context: RequestContext, file_id: str) -> dict[str, object]:
         self._authorize(context)
@@ -330,6 +367,8 @@ class SourcingGateway:
         }
         if "summary" not in public:
             raise ValueError("Missing public summary")
+        if event["type"] == "tool.completed" and public.get("tool_name") == "search_offers":
+            public["summary"] += self._route_summary()
         known = {key: row["source_revision"] for key, row in (self.offers | self.evidence).items()}
         if "source_ids" in payload:
             public["source_ids"] = [key for key in payload["source_ids"] if key in known]
@@ -347,12 +386,20 @@ class SourcingGateway:
 
         await run_in_threadpool(store.atomic, self.ctx.workspace_id, record)
 
+    def _route_summary(self):
+        if self.excluded_routes:
+            noun = "listing" if self.excluded_routes == 1 else "listings"
+            return f" Excluded {self.excluded_routes} matching {noun} without delivery to this destination."
+        return ""
+
 
 def _check_terms(req, offer, now):
     """Independently enforce the buyer's constraints on the actual published record."""
-    if not matches_product(offer, product_terms(req["product_query"])):
+    route = delivery.resolve(offer, req["destination"])
+    if (route.status == "unsupported" or supplier._prohibited_offer(offer)
+            or not matches_product(offer, product_terms(req["product_query"]))):
         raise _changed()
-    lead = offer.get("lead_days")
+    lead = route.days if route.days is not None else offer.get("lead_days")
     price = offer["price_minor"]
     if (not units_match(offer["unit"], req["unit"]) or offer["currency"] != req["currency"]
             or type(price) is not int or price < 0
@@ -368,6 +415,7 @@ def _check_terms(req, offer, now):
         if (Decimal(offer["quantity"]) < quantity
                 or req["budget_minor"] is not None and quantity * price > req["budget_minor"]):
             raise _changed()
+    return route
 
 
 def _current_result(read, ctx, run, tx=None):
@@ -385,8 +433,8 @@ def _current_result(read, ctx, run, tx=None):
         if (not _published(offer, req, ctx.workspace_id) or offer["offer_id"] != oid
                 or _own_supply(ctx, offer)):
             raise _changed()
-        _check_terms(req, offer, now)
-        offers.append(_buyer_offer(offer))
+        route = _check_terms(req, offer, now)
+        offers.append(_buyer_offer(offer, route))
         versions[oid] = offer["source_revision"]
         labels = set()
         for fid in offer["evidence_ids"]:
@@ -459,6 +507,12 @@ def _finish(ctx, gateway, proposal: SourcingProposal):
         "source_versions": dict(proposal["source_versions"]),
     }
     offers = [gateway.offers[key] for key in ids]
+    result["public_summary"] += gateway._route_summary()
+    if offers:
+        first = delivery.resolve(offers[0], req["destination"])
+        result["public_summary"] += " " + first.summary()
+        if first.days is not None and any(o.get("delivery_days") is None for o in offers):
+            result["public_summary"] += " Some other delivery estimates are unconfirmed."
     for offer in offers:
         for fid in offer["evidence_ids"]:
             if fid in gateway.evidence:
@@ -616,7 +670,13 @@ def _draft(record, stale):
     }
 
 
+def _allowed_draft(record):
+    return not (_prohibited_request(record["requirement"]) or supplier._prohibited_offer(record["offer"]))
+
+
 def _historical_draft(ctx, record, read, tx=None):
+    if not _allowed_draft(record):
+        raise HTTPException(422, trade_policy.REFUSAL)
     req = record["requirement"]
     current = read("requests", req["request_id"])
     stale = (not current or current["uid"] != ctx.uid or current["requirement"] != req
@@ -689,6 +749,7 @@ def drafts(ctx: RequestContext = Depends(context)):
     def read(collection, key):
         return store.get(ctx.workspace_id, collection, key)
 
-    rows = [row for row in store.list(ctx.workspace_id, "drafts") if row["uid"] == ctx.uid]
+    rows = [row for row in store.list(ctx.workspace_id, "drafts")
+            if row["uid"] == ctx.uid and _allowed_draft(row)]
     rows.sort(key=lambda row: row["created_at"], reverse=True)
     return [_historical_draft(ctx, row, read) for row in rows]
