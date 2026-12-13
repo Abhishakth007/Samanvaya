@@ -61,7 +61,7 @@ def _catalogue(ctx: RequestContext, product: str) -> list[dict]:
     terms = product_terms(product)
     now = datetime.now(UTC)
     matches = []
-    for row in supplier.catalogue(ctx):
+    for row in supplier.catalogue(ctx, sourcing=True):
         if sourcing._own_supply(ctx, row):
             continue
         profile = row.get("profile_id")
@@ -158,6 +158,8 @@ def _details(ctx: RequestContext, rows: list[dict], fields: dict, versions=None)
     for i, offer in enumerate(rows[:_LIMIT], 1):
         records = _evidence(ctx, offer, versions)
         item = {k: offer.get(k) for k in (*_CARD, "observed_at", "published_at", "expires_at")}
+        if offer.get("marketplace"):
+            item["marketplace"] = True
         item.update(unit_price=_cost(offer, "1"), evidence_count=len(records), evidence=records[:2])
         if versions is not None:
             item["offer_number"] = i
@@ -170,8 +172,8 @@ def _details(ctx: RequestContext, rows: list[dict], fields: dict, versions=None)
 
 def _preview_summary(offers: list[dict], count: int, fields: dict) -> str:
     if not offers:
-        return ("No matching stock from another supplier in this workspace. "
-                "Your own listings are excluded. Check the workspace or invite a supplier.")
+        return ("No matching stock in the marketplace or this workspace. "
+                "Your own listings are excluded.")
     summary = ("One preliminary listing." if count == 1
                else f"Showing {len(offers)} of {count} preliminary listings.")
     first = offers[0]
@@ -256,7 +258,11 @@ class Conversation:
         if not product or "product" in invalid:
             summary = "Which product do you need?"
         else:
-            cards = [{k: item[k] for k in (*_CARD, "evidence_count")} for item in offers]
+            cards = [{k: item[k] for k in (*_CARD, "evidence_count", "marketplace") if k in item}
+                     for item in offers]
+            for card, row in zip(cards, rows):
+                if card.get("marketplace"):
+                    card["offer_id"] = row["offer_id"]
             await self.emit({"type": "catalogue", "product": product, "offers": cards,
                              "summary": summary})
         return {"status": "catalogue" if lookup and not invalid else "needs_input",

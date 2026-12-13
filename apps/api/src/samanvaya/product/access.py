@@ -140,6 +140,8 @@ def members(wid:str, ctx=Depends(context)):
 
 @router.put("/workspaces/{wid}/members")
 def assign(wid:str, member:Member, ctx=Depends(context)):
+    from .marketplace import record_affiliations
+
     require_role(ctx,"admin")
     if member.uid==ctx.uid:
         raise HTTPException(422,"Workspace owners already have access.")
@@ -155,6 +157,7 @@ def assign(wid:str, member:Member, ctx=Depends(context)):
         excluded = set(previous.get("excluded_supplier_ids", ()))
         excluded.update(previous.get("supplier_ids", ()))
         excluded.update(record["supplier_ids"])
+        record_affiliations(tx, member.uid, excluded)
         tx.put("members", member.uid, {**record, "excluded_supplier_ids": sorted(excluded)})
     store.atomic(wid, update)
     return record

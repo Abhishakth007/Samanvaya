@@ -16,6 +16,8 @@ flowchart LR
     Intelligence --> Gemini[Gemini on Vertex AI]
     Intelligence --> Gateway[Authorized tool gateway]
     Gateway --> DB
+    API -->|List, update or hide| Market[Marketplace listings in Firestore]
+    Gateway -->|Buyer discovery| Market
     Gateway --> Files
     Gateway --> Events[Persisted activity events]
     Events --> UI
@@ -25,7 +27,17 @@ flowchart LR
 
 The product module verifies identity and membership, validates business inputs, publishes immutable supplier revisions, stores requests and activity, and handles approval transactions. Firestore server access uses IAM, so application authorization remains required even when client database rules deny access.
 
-The `ToolGateway` exposes authorized search, evidence/document reads and public event publication. The intelligence module receives verified context rather than constructing authorization from a model response.
+The `ToolGateway` exposes authorized search, evidence/document reads and public event publication. The product module supplies the intelligence module with the caller’s verified context.
+
+## Private workspaces and marketplace discovery
+
+An offer belongs to its supplier in one workspace. Publishing a new offer makes it available to authorized buyers there. Existing offers without a listing flag remain private. Owners can grant workspace roles for private collaboration. A verified buyer can search the global marketplace from their own workspace without joining any supplier’s workspace.
+
+**Supplier publication.** A supplier with access to the published offer explicitly lists or hides it in a separate revision-checked operation. Listing creates a limited copy in the marketplace index. Later published edits refresh that copy, including price and stock. Hiding removes it while leaving the workspace offer published. The service updates the index and supplier revision in the same transaction. Neither drafting by voice nor publishing a new product grants marketplace visibility.
+
+**Buyer discovery.** The catalogue picker, conversational preview and sourcing runs combine authorized workspace offers with eligible marketplace entries. The service removes the buyer’s own supply and duplicates, keeping the workspace view when the same offer is listed. It uses supplier affiliations and record provenance for exclusions. Switching roles or workspaces does not turn the caller’s own stock into a recommendation.
+
+**Disclosure.** Marketplace buyers see supplier and product names, profile, stock and unit, price and currency, lead time and dates. The index uses opaque references for identity and revision checks. The buyer view excludes private workspace identifiers, attributes, contact details, evidence and documents. A listing grants no access to the supplier’s workspace or files. Marketplace offers cannot satisfy requirements for linked evidence.
 
 ## Intelligence module
 
@@ -41,7 +53,7 @@ The exact model, SDK versions and model location must be validated in the deploy
 
 Records are scoped under a workspace. Core collections include memberships, supplier profiles, offers and immutable revisions, private file metadata, extraction drafts, buyer requests, runs/events, approvals and saved drafts. File bytes reside in Cloud Storage rather than Firestore.
 
-Every published offer carries its supplier identity, profile version, source revision and relevant timestamps. Missing costs and evidence remain unknown. Updated requirements or supplier revisions invalidate dependent proposals and approvals.
+Every published offer carries its supplier identity, profile version, source revision and relevant timestamps. Missing costs and evidence remain unknown. Updated requirements or supplier revisions invalidate dependent proposals and approvals. The service rechecks a marketplace listing’s visibility, eligibility and revision at review and confirmation. Withdrawing a listing prevents a stale marketplace review from creating a new draft. Explicit approval saves an unsent draft in the buyer’s workspace.
 
 ## Integration and lifecycle
 

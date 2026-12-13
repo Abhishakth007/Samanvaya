@@ -21,6 +21,7 @@ from pydantic import (
 from pypdf import PdfReader
 
 from ..intelligence.service import AgentServiceImpl
+from . import marketplace
 from .access import budget, context, own_supply, require_role
 from .evidence_policy import checked_evidence_labels
 from .ports import DocumentContent, RequestContext
@@ -109,6 +110,16 @@ class PublishedOffer(OfferInput):
     received_at: str | None = None
     evidence_revisions: dict[str, str] = Field(default_factory=dict)
     invalid_evidence_ids: list[RecordId] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    marketplace: bool = False
+
+
+class CatalogueOffer(PublishedOffer):
+    offer_id: str = Field(pattern=r"^(?:[0-9a-f]{32}|market_[0-9a-f]{64})$")
+
+
+class Visibility(Input):
+    listed: bool
+    expected_revision: Label
 
 
 class FileMetadata(BaseModel):
@@ -211,18 +222,50 @@ def _evidence_snapshot(read, offer: dict) -> dict:
     return {"evidence_revisions": versions, **({"invalid_evidence_ids": invalid} if invalid else {})}
 
 
-@router.get("/catalogue", response_model=list[PublishedOffer], response_model_exclude_unset=True)
+@router.get("/catalogue", response_model=list[CatalogueOffer], response_model_exclude_unset=True)
 def catalogue(ctx: RequestContext = Depends(context), sourcing: bool = False):
     _reader(ctx)
     if sourcing:
         require_role(ctx, "buyer")
-    return [
+    rows = [
         offer for offer in store.list(ctx.workspace_id, "offers")
         if offer.get("published_at") and offer.get("source_revision")
         and offer.get("status", "published") == "published"
         and _visible(ctx, offer, published=True)
         and (not sourcing or not own_supply(ctx, offer))
     ]
+    if sourcing:
+        for row in rows:
+            row.pop("marketplace", None)
+        rows.extend(marketplace.discover(ctx))
+    return rows
+
+
+@router.put("/catalogue/{offer_id}/marketplace", response_model=PublishedOffer)
+def set_visibility(offer_id: RecordId, body: Visibility, ctx: RequestContext = Depends(context)):
+    require_role(ctx, "supplier")
+    budget(ctx, "write")
+    revision = uuid4().hex
+
+    def update(tx):
+        row = _owned(ctx, tx.get("offers", offer_id))
+        if (row.get("offer_id") != offer_id or not row.get("published_at")
+                or row.get("status", "published") != "published"):
+            raise HTTPException(404, "Published product not found.")
+        if row["source_revision"] != body.expected_revision:
+            raise HTTPException(409, "This product changed. Refresh the catalogue and review it again.")
+        if bool(row.get("marketplace")) == body.listed:
+            return row
+        changed = {**row, "source_revision": revision, "marketplace": body.listed,
+                   "listed_by": ctx.uid, "visibility_changed_at": _now()}
+        if body.listed:
+            changed["listed_affiliates"] = marketplace.existing_affiliates(tx, row["supplier_id"])
+        marketplace.sync(tx, changed)
+        tx.put(f"offers/{offer_id}/revisions", revision, changed)
+        tx.put("offers", offer_id, changed)
+        return changed
+
+    return store.atomic(ctx.workspace_id, update)
 
 
 @router.post("/catalogue")
@@ -262,7 +305,7 @@ def create_offer(body: CreateOffer, ctx: RequestContext = Depends(context)):
     return store.atomic(ctx.workspace_id, save)
 
 
-@router.post("/catalogue/{offer_id}/publish", response_model=PublishedOffer)
+@router.post("/catalogue/{offer_id}/publish", response_model=PublishedOffer, response_model_exclude_unset=True)
 def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = Depends(context)):
     require_role(ctx, "supplier")
     budget(ctx, "write")
@@ -292,11 +335,18 @@ def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = 
             **offer, "source_revision": revision, "published_at": published_at,
             "profile_version": 1, "received_at": draft["received_at"], **evidence,
         }
+        if current and current.get("marketplace"):
+            result.update(marketplace=True, listed_by=current["listed_by"],
+                          listed_affiliates=current.get("listed_affiliates", []),
+                          visibility_changed_at=current["visibility_changed_at"])
         tx.put(f"offers/{offer_id}/revisions", revision, {
             **result, "published_by": ctx.uid, "draft_id": body.draft_id,
         })
         # Internal provenance is excluded by PublishedOffer and the buyer projection.
-        tx.put("offers", offer_id, {**result, "published_by": ctx.uid, "drafted_by": draft["created_by"]})
+        record = {**result, "published_by": ctx.uid, "drafted_by": draft["created_by"]}
+        if record.get("marketplace"):
+            marketplace.sync(tx, record)
+        tx.put("offers", offer_id, record)
         _remember(tx, key, fingerprint, revision=revision)
         return result
 

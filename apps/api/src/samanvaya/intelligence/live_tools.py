@@ -37,8 +37,10 @@ repeat known details to search. Use the tools during this conversation.
   approval or purchase occurred. You have no authority to take those actions.
 - Never invent a supplier, stock, certification, price or tool outcome. Do not expose
   internal identifiers. If a tool fails, say what couldn't be checked and offer a retry.
-- Search covers only this workspace and excludes the buyer's own supplies. When no
-  listings match, explain this and suggest inviting a supplier through Workspace.
+- Search covers both the global marketplace and the buyer's workspace, excluding
+  the buyer's own supplies. Mention when a match comes from the marketplace.
+  No invitation is needed for marketplace results. Private documents are not shared
+  through the marketplace. Never say you have verified a supplier or certification.
   Never suggest making another account to buy one's own stock."""
 
 

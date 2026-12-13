@@ -11,6 +11,7 @@ import { title, type ActivityEvent } from './swarm';
 
 export type Offer = {
   offer_id: string;
+  marketplace?: boolean;
   supplier_id: string;
   supplier_name: string;
   product_name: string;
@@ -66,6 +67,9 @@ const paths = {
   play: 'M7 4v16l12-8z',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zm-2 5 6 6',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
+  workspace: 'M3 21h18M5 21V4h10v17m0-12h4v12M9 8h2m-2 4h2m-2 4h2',
+  refresh: 'M20 10a8 8 0 1 0-1 7m1-13v6h-6',
 };
 function Icon({ name }: { name: keyof typeof paths }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -96,7 +100,7 @@ function Notice({ children }: { children: ReactNode }) {
   return <div role="alert" className="by-notice">{children}</div>;
 }
 
-type FormSeed = Pick<Offer, 'product_name' | 'unit' | 'currency' | 'profile_id'>
+type FormSeed = Pick<Offer, 'product_name' | 'unit' | 'currency' | 'profile_id' | 'supplier_name' | 'marketplace'>
   | { draft: SpeechDraft; original: string };
 
 function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, keepEdits, onUnit }: {
@@ -179,6 +183,10 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
         <h2>{previous ? 'Edit request' : 'New request'}</h2>
         <button className="by-link" type="button" onClick={onCancel}>Cancel</button>
       </div>
+      {seed && !('draft' in seed) && <div className="by-seed">
+        <OfferSource offer={seed} />
+        <span>Started from {seed.supplier_name}. The search checks both sources.</span>
+      </div>}
       <div className="by-query">
         <label htmlFor="by-query">What do you need?</label>
         <textarea ref={input} id="by-query" required maxLength={500} rows={3} name="product_query" data-testid="product-query"
@@ -217,7 +225,7 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
           onChange={e => setEvidence(e.target.value)} />
         <p id="by-evidence-help">Each value must match a supplier-reviewed document type, title, standard,
           certification or certificate ID. Filenames alone don’t qualify. Separate up to 20 values with commas
-          (160 characters each).</p>
+          (160 characters each). Marketplace listings don’t share evidence documents.</p>
       </div>
       {error && <Notice>{error}</Notice>}
       {conflict && previous && <Notice>
@@ -239,41 +247,105 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
   </form>;
 }
 
+type Source = { marketplace?: boolean; offer_id?: string };
+function isGlobal(offer: Source) {
+  return offer.marketplace === true || !!offer.offer_id?.startsWith('market_');
+}
+
+function OfferSource({ offer }: { offer: Source }) {
+  const global = isGlobal(offer);
+  return <span className="by-scope" data-testid="offer-source" data-source={global ? 'global' : 'workspace'}>
+    <Icon name={global ? 'globe' : 'workspace'} />{global ? 'Global marketplace' : 'Workspace'}
+  </span>;
+}
+
+function leadTime(days: number | null) {
+  return days == null ? 'Lead time unknown' : days + (days === 1 ? ' day' : ' days') + ' lead time';
+}
+
+const scopes = { all: 'All', workspace: 'Workspace', global: 'Global' };
+type Scope = keyof typeof scopes;
+
+// The server owns visibility and cross-workspace deduplication. Only match visible fields.
+export function filterCatalogue(offers: Offer[], own: string[], query: string, scope: Scope, now = Date.now()) {
+  const words = query.trim().toLowerCase().split(/\s+/);
+  const seen = new Set<string>();
+  const counts = { all: 0, workspace: 0, global: 0 };
+  const matches = offers.filter(o => {
+    if (seen.has(o.offer_id) || own.includes(o.supplier_id) ||
+      (o.expires_at && !(Date.parse(o.expires_at) > now))) return false;
+    seen.add(o.offer_id);
+    const text = [o.product_name, o.supplier_name, o.profile_id, o.unit, o.currency].join(' ').toLowerCase();
+    if (!words.every(word => text.includes(word))) return false;
+    const source = isGlobal(o) ? 'global' : 'workspace';
+    counts.all++;
+    counts[source]++;
+    return scope === 'all' || scope === source;
+  });
+  return { matches, counts };
+}
+
 function Catalogue({ session, select }: { session: Session; select: (offer: Offer) => void }) {
   const [offers, setOffers] = useState<Offer[]>();
   const [filter, setFilter] = useState('');
+  const [scope, setScope] = useState<Scope>('all');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let active = true;
     setError('');
+    setOffers(undefined);
     api<Offer[]>(session, '/catalogue?sourcing=true').then(rows => {
-      if (active) setOffers(rows.filter(o => !session.supplier_ids.includes(o.supplier_id) &&
-        (!o.expires_at || Date.parse(o.expires_at) > Date.now())));
+      if (active) setOffers(rows);
     }).catch(e => { if (active) setError(problem(e)); });
     return () => { active = false; };
   }, [session, attempt]);
-  const matches = offers?.filter(o => (o.product_name + ' ' + o.supplier_name).toLowerCase().includes(filter.trim().toLowerCase()));
-  return <div className="by-catalogue">
-    <div className="by-row"><h3>Supplier catalogue</h3>{offers && <span>{offers.length} published</span>}</div>
-    {error ? <Notice>{error} <button className="by-link" onClick={() => setAttempt(n => n + 1)}>Retry</button></Notice>
-      : !offers ? <p role="status">Loading products…</p>
-      : offers.length === 0 ? <p>No current offers. Published supplier products will appear here.</p>
-      : <>
-        <p>Select a product to fill in the request.</p>
-        {offers.length > 3 && <div className="by-filter"><Icon name="search" />
-          <input type="search" placeholder="Filter products or suppliers" aria-label="Filter catalogue" value={filter}
-            onChange={e => setFilter(e.target.value)} /></div>}
-        <div className="by-list">
-          {matches?.map(o => <button key={o.offer_id} className="by-product" onClick={() => select(o)}>
-            <span><strong>{o.product_name}</strong><small>{o.supplier_name}</small></span>
-            <span>{amount(o.price_minor, o.currency)} / {o.unit}<small>{quantityLabel(o)} available</small></span>
-            <Icon name="plus" />
-          </button>)}
-          {!matches?.length && <p>No matching products.</p>}
-        </div>
-      </>}
-  </div>;
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [filter, scope]);
+  const { matches, counts } = filterCatalogue(offers ?? [], session.supplier_ids, filter, scope);
+  const filtered = !!filter.trim() || scope !== 'all';
+  return <section className="by-panel by-catalogue" id="by-catalogue" aria-label="Published offers"
+    data-testid="buyer-catalogue">
+    <div className="by-row">
+      <h2>Published offers</h2>
+      <button type="button" className="by-link" disabled={!offers && !error} onClick={() => setAttempt(n => n + 1)}>
+        <Icon name="refresh" />{error ? 'Retry' : 'Refresh'}
+      </button>
+    </div>
+    {error ? <Notice>{error}</Notice> : !offers ? <p role="status">Loading offers…</p> : <>
+      <div className="by-filter"><Icon name="search" />
+        <input type="search" placeholder="Product, supplier or profile" aria-label="Filter catalogue" value={filter}
+          onChange={e => setFilter(e.target.value)} />
+      </div>
+      <div className="by-scopes" role="group" aria-label="Filter by source">
+        {(Object.keys(scopes) as Scope[]).map(key => <button type="button" key={key} aria-pressed={scope === key}
+          onClick={() => setScope(key)}>{scopes[key]} <span>{counts[key]}</span></button>)}
+      </div>
+      <div className="by-sr" role="status">{matches.length} matching offers</div>
+      <div className="by-list" ref={list}>
+        {matches.map(o => <button type="button" className="by-product" key={o.offer_id} onClick={() => select(o)}>
+          <span className="by-product-head">
+            <strong>{o.product_name}</strong><span>{amount(o.price_minor, o.currency)} / {o.unit}</span>
+          </span>
+          <span className="by-origin"><OfferSource offer={o} />{o.supplier_name}</span>
+          <span className="by-terms">{quantityLabel(o)} available · {leadTime(o.lead_days)} · {o.profile_id}</span>
+          <span className="by-product-foot">
+            <small>{o.expires_at ? 'Expires ' + dateTime(o.expires_at) : 'Published ' + dateTime(o.published_at)}</small>
+            <span>Use in request <Icon name="arrow" /></span>
+          </span>
+        </button>)}
+        {!matches.length && <div className="by-empty">
+          <p>{filtered ? 'No offers match these filters.' : 'No current offers in your workspace or the global marketplace.'}</p>
+          {filtered && <button type="button" className="by-link" onClick={() => {
+            setFilter(''); setScope('all');
+          }}>Clear filters</button>}
+        </div>}
+      </div>
+      <p className="by-filter-note">Filters apply to this list. Your request searches both sources.</p>
+    </>}
+  </section>;
 }
 
 // The API helper resumes from the last sequence on network errors. Replay an early EOF
@@ -349,8 +421,9 @@ function Team({ log, running, complete, connection, replay }: {
               {e.payload.tool_name && <><dt>Tool</dt><dd>{e.payload.tool_name}</dd></>}
               {e.payload.call_id && <><dt>Call ID</dt><dd>{e.payload.call_id}</dd></>}
               {e.payload.error_code && <><dt>Error</dt><dd>{e.payload.error_code}</dd></>}
-              {e.payload.source_ids?.length ? <><dt>Sources</dt><dd>{e.payload.source_ids.join(', ')}</dd></> : null}
-              {Object.entries(e.source_versions).map(([id, revision]) =>
+              {e.payload.source_ids?.length ? <><dt>Sources</dt><dd>{e.payload.source_ids.map(id =>
+                id.startsWith('market_') ? 'Global marketplace' : id).join(', ')}</dd></> : null}
+              {Object.entries(e.source_versions).filter(([id]) => !id.startsWith('market_')).map(([id, revision]) =>
                 <div key={id}><dt>{id}</dt><dd>{revision}</dd></div>)}
             </dl>
           </details>
@@ -402,36 +475,41 @@ function EvidenceFiles({ session, offer, versions }: {
   </div>;
 }
 
-function OfferInfo({ session, offer: o, expanded = false, versions = o.evidence_revisions, historical }: {
+export function OfferInfo({ session, offer: o, expanded = false, versions = o.evidence_revisions, historical }: {
   session: Session; offer: Offer; expanded?: boolean; versions?: Record<string, string>; historical?: boolean;
 }) {
+  const global = isGlobal(o);
+  const evidence = global ? [] : o.evidence_ids;
   return <>
     <div className="by-row by-supplier">
-      <div><strong>{o.supplier_name}</strong><p>{o.product_name}</p></div>
+      <div><div className="by-origin"><strong>{o.supplier_name}</strong><OfferSource offer={o} /></div>
+        <p>{o.product_name}</p></div>
       <strong>{amount(o.price_minor, o.currency)} / {o.unit}</strong>
     </div>
     <div className="by-terms">
       <span>{quantityLabel(o)} available</span>
-      <span>{o.lead_days == null ? 'Lead time unknown' : o.lead_days + (o.lead_days === 1 ? ' day' : ' days') + ' lead time'}</span>
+      <span>{leadTime(o.lead_days)}</span>
       <span>{o.observed_at ? 'Observed ' + dateTime(o.observed_at) : 'Observation date unknown'}</span>
     </div>
     <details className="by-source" open={expanded}>
-      <summary>Supplier record · {o.evidence_ids.length ? o.evidence_ids.length + ' attached' : 'No evidence'}</summary>
+      <summary>Supplier record · {global ? 'Documents private' : evidence.length ? evidence.length + ' attached' : 'No evidence'}</summary>
       <dl className="by-facts">
-        {Object.entries(o.attributes).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Unknown'}</dd></div>)}
+        {!global && Object.entries(o.attributes).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Unknown'}</dd></div>)}
         <dt>Profile</dt><dd>{o.profile_id}</dd>
-        <dt>Offer ID</dt><dd>{o.offer_id}</dd>
-        <dt>Revision</dt><dd>{o.source_revision}</dd>
+        {!global && <>
+          <dt>Offer ID</dt><dd>{o.offer_id}</dd>
+          <dt>Revision</dt><dd>{o.source_revision}</dd>
+        </>}
         {o.received_at && <><dt>Received</dt><dd>{dateTime(o.received_at)}</dd></>}
         <dt>Published</dt><dd>{dateTime(o.published_at)}</dd>
         <dt>Expires</dt><dd>{dateTime(o.expires_at)}</dd>
-        {o.evidence_ids.map(id => <div key={id}>
+        {evidence.map(id => <div key={id}>
           <dt>Evidence ID</dt><dd>{id}</dd>
           <dt>{historical ? 'Approved revision' : 'Evidence revision'}</dt>
           <dd>{versions?.[id] ?? 'Unavailable'}</dd>
         </div>)}
       </dl>
-      {!!o.evidence_ids.length && <EvidenceFiles session={session} offer={o} versions={versions} />}
+      {!!evidence.length && <EvidenceFiles session={session} offer={o} versions={versions} />}
     </details>
   </>;
 }
@@ -487,7 +565,7 @@ function Drafts({ session, close, created }: { session: Session; close: () => vo
         <summary>
           <strong>{d.offer.product_name} · {d.offer.supplier_name}</strong>
           <span className={d.stale ? 'by-stale' : ''}>{d.stale ? 'Outdated' : 'Current'}</span>
-          <p>{dateTime(d.created_at)} · {quantityLabel(d.requirement)}</p>
+          <p className="by-origin"><OfferSource offer={d.offer} />{dateTime(d.created_at)} · {quantityLabel(d.requirement)}</p>
         </summary>
         <p>Draft ID · {d.draft_id}</p>
         <h3>Request v{d.requirement.requirement_version}</h3>
@@ -563,23 +641,24 @@ function Review({ session, approval, proposal, invalid, invalidate, close, creat
   </Modal>;
 }
 
-function CatalogueResults({ lookup, select }: {
+export function CatalogueResults({ lookup, select }: {
   lookup: NonNullable<DeskSearch['catalogue']>; select?: (match: CatalogueMatch) => void;
 }) {
   return <section className="by-panel by-preview" data-testid="catalogue-matches">
     <div className="by-row"><h2>{lookup.product}</h2><span>Catalogue preview</span></div>
     <p>{lookup.summary || (lookup.offers.length ? 'Published supplier offers' : 'No matching products.')}</p>
-    {lookup.offers.map((o, index) => <div className="by-match" key={index}>
+    {lookup.offers.map((o, index) => <div className="by-match" key={o.offer_id ?? index}>
       <div className="by-row by-supplier">
-        <div><strong>{o.supplier_name}</strong><p>{o.product_name}</p></div>
+        <div><div className="by-origin"><strong>{o.supplier_name}</strong><OfferSource offer={o} /></div>
+          <p>{o.product_name}</p></div>
         <strong>{amount(o.price_minor, o.currency)} / {o.unit}</strong>
       </div>
       <div className="by-terms">
         <span>{quantityLabel(o)} available</span>
-        <span>{o.lead_days == null ? 'Lead time unknown' : o.lead_days + (o.lead_days === 1 ? ' day' : ' days') + ' lead time'}</span>
-        <span>{o.evidence_count ? o.evidence_count + ' attached' : 'No evidence'}</span>
+        <span>{leadTime(o.lead_days)}</span>
+        <span>{isGlobal(o) ? 'Documents private' : o.evidence_count ? o.evidence_count + ' attached' : 'No evidence'}</span>
       </div>
-      <small>{o.profile_id} · Supplier revision {o.source_revision}</small>
+      <small>{o.profile_id}{!isGlobal(o) && ' · Supplier revision ' + o.source_revision}</small>
       {select && <button className="by-link" onClick={() => select(o)}>Use in request <Icon name="arrow" /></button>}
     </div>)}
     {!!lookup.offers.length && <p>Search with your quantity and delivery details to check availability and evidence.</p>}
@@ -590,6 +669,7 @@ function Desk({ session }: { session: Session }) {
   const [desk, setDesk] = useState<DeskSearch>({ editing: !session.voice });
   const { phase, requirement, run, proposal, editing, conflict, error, catalogue, review, invalid } = desk;
   const [active, setActive] = useState(false);
+  const [browse, setBrowse] = useState(() => session.voice && window.matchMedia('(min-width: 961px)').matches);
   const [unit, setUnit] = useState('piece');
   const [seed, setSeed] = useState<FormSeed>();
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
@@ -659,6 +739,7 @@ function Desk({ session }: { session: Session }) {
   }, [session.supplier_ids]);
   const onActive = useCallback((value: boolean) => {
     setActive(value);
+    if (value) setBrowse(false);
     if (!value) setDesk(interruptSearch);
   }, []);
 
@@ -688,6 +769,7 @@ function Desk({ session }: { session: Session }) {
 
   async function search(brief?: Brief) {
     if (locked || active) return;
+    setBrowse(false);
     let req = requirement;
     try {
       if (brief) {
@@ -757,6 +839,7 @@ function Desk({ session }: { session: Session }) {
   }
 
   function edit(value?: FormSeed) {
+    setBrowse(false);
     setSeed(value);
     setDesk(current => ({ ...current, editing: true, error: undefined }));
   }
@@ -777,7 +860,8 @@ function Desk({ session }: { session: Session }) {
   return <div className="buyer-desk">
     <div className="by-row by-heading">
       <div><h1>Sourcing desk</h1>
-        <p>{session.workspace_name} · {session.supplier_ids.length ? 'Your own listings are excluded.' : 'Published offers in this workspace'}</p>
+        <p>{session.workspace_name || session.workspace_id} · Searches include workspace offers and the global marketplace.
+          {session.supplier_ids.length > 0 && ' Your own listings are excluded.'}</p>
       </div>
       <div className="by-buttons">
         {(requirement || catalogue) && !active &&
@@ -803,10 +887,19 @@ function Desk({ session }: { session: Session }) {
           <Voice session={session} unit={editing ? unit : requirement?.unit ?? 'piece'}
             onApply={(draft, original) => edit({ draft, original })} onEvent={onEvent} onActive={onActive}
             disabled={!!review || drafts || phase === 'saving' || phase === 'manual'} />
-          {!editing && !requirement && !active &&
-            <button className="by-secondary by-manual" disabled={locked} onClick={() => edit()}>
-              <Icon name="edit" />Use request form
-            </button>}
+          {!active && !locked && <>
+            <div className="by-buttons by-tools">
+              <button type="button" className="by-secondary" aria-expanded={browse}
+                aria-controls={browse ? 'by-catalogue' : undefined} onClick={() => setBrowse(value => !value)}>
+                <Icon name="globe" />{browse ? 'Hide offers' : 'Browse offers'}
+              </button>
+              {!editing && !requirement &&
+                <button type="button" className="by-link" onClick={() => edit()}>
+                  <Icon name="edit" />Use request form
+                </button>}
+            </div>
+            {browse && <Catalogue session={session} select={edit} />}
+          </>}
         </div>
         <div className="by-detail" id="by-results">
           {error && <Notice>{error}</Notice>}
@@ -821,9 +914,6 @@ function Desk({ session }: { session: Session }) {
                 setDesk(current => ({ ...current, editing: false, error: undefined, conflict: false }));
                 setSeed(undefined);
               }} />
-            {!active && !locked && <div className="by-panel by-picker">
-              <Catalogue session={session} select={edit} />
-            </div>}
           </> : requirement && <div className="by-panel by-summary" ref={summary} tabIndex={-1}>
             <div className="by-row">
               <h2>Request <small>v{requirement.requirement_version}</small></h2>

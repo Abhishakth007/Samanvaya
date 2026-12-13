@@ -56,6 +56,31 @@ class Transaction:
         else:
             db().document(key).set(data)
 
+    def marketplace(self):
+        """Use the same atomic commit for the source and its discovery projection."""
+        return Transaction("_marketplace", self.transaction, self.memory)
+
+    def supplier_accounts(self, supplier_id):
+        """Include memberships created before the marketplace affiliation index."""
+        collection = path(self.wid, "members")
+        if self.memory is not None:
+            prefix = collection + "/"
+            rows = (v for k, v in self.memory.items()
+                    if k.startswith(prefix) and "/" not in k[len(prefix):])
+        else:
+            fields = ["uid", "supplier_ids", "excluded_supplier_ids"]
+            query = db().collection(collection).select(fields)
+            rows = (doc.to_dict() for doc in query.stream(transaction=self.transaction))
+        return {m["uid"] for m in rows if supplier_id in m.get("supplier_ids", ())
+                or supplier_id in m.get("excluded_supplier_ids", ())}
+
+    def remove_listing(self, listing_id):
+        key = f"{path('_marketplace', 'listings')}/{segment(listing_id)}"
+        if self.memory is not None:
+            self.memory.pop(key, None)
+        else:
+            self.transaction.delete(db().document(key))
+
 
 class Store:
     def __init__(self):

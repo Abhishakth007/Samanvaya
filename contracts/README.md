@@ -14,13 +14,15 @@ Version: **1**. This document defines the boundary between the product API and i
 
 Every private request carries `Authorization: Bearer <Firebase ID token>`. The server verifies the token and workspace membership. A workspace ID in a URL is a selector, never proof of permission. Supplier operations also check the permitted supplier IDs.
 
-All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/me` is the exception: it returns the caller’s permitted workspaces and roles.
+All paths in the table start with `/api/v1/workspaces/{workspace_id}`. For sourcing, use the buyer’s active workspace, including when selecting a marketplace offer.
 
 | Method and path | Input | Output / behavior |
 | --- | --- | --- |
-| `GET /catalogue` | Allowed filters | Published offers and provenance only |
-| `POST /catalogue` | Supplier ID, profile/version, validated fields | Draft offer; no publication yet |
-| `POST /catalogue/{offer_id}/publish` | Draft ID and expected current revision | New immutable revision; reject a stale edit with 409 |
+| `GET /catalogue` | Current workspace and roles | Authorized published offers. The supplier view includes optional `marketplace` status. |
+| `GET /catalogue?sourcing=true` | Buyer role | Workspace and global marketplace offers, excluding own supply and duplicates |
+| `POST /catalogue` | Supplier ID, profile/version, validated fields | Unpublished draft |
+| `POST /catalogue/{offer_id}/publish` | Draft ID and expected current revision | Publish a workspace revision. Preserve the existing listing choice on edits. Reject a stale edit with 409. |
+| `PUT /catalogue/{offer_id}/marketplace` | `listed: boolean`, `expected_revision: string` | Current supplier offer with `marketplace: boolean`. A visibility change creates a new `source_revision`. |
 | `POST /files` | Multipart PDF/JPG/PNG, supplier, scope and reference | Private file ID and metadata; no extraction yet |
 | `GET /files/{file_id}` | Caller’s authorised file request | Original file bytes through the backend |
 | `POST /extractions` | `file_id`, `profile_version` | Bounded request that returns a persisted extraction draft; no background job is silently abandoned |
@@ -29,7 +31,7 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. `/api/v1/
 | `GET /requests/{id}` | Request ID | Current version and fields for the original buyer, including after a lost edit response |
 | `PATCH /requests/{id}` | Changes and expected version | Incremented version; old runs/approvals become stale |
 | `POST /runs` | Request ID, expected requirement version, idempotency key | Persisted run ID in `planned`; this call does not launch work |
-| `POST /runs/{id}/execute` | Run ID already bound to the caller | Await bounded agent execution; persist events while the request is active; duplicate execution returns the existing state |
+| `POST /runs/{id}/execute` | Run ID already bound to the caller | Search both sources, persist activity and return the validated proposal. Duplicate execution returns the existing state. |
 | `GET /runs/{id}/events?after=42` | Last seen sequence | Authenticated SSE stream / replay of public events |
 | `POST /approvals` | Run ID and offer ID. Server binds current versions | Review ID, payload hash, expiry; no action yet |
 | `POST /approvals/{id}/confirm` | Payload hash, explicit approval and idempotency key | Atomic version check + one saved draft, or 409/410; never send or reserve |
@@ -42,6 +44,37 @@ The client reads error.message and the HTTP status. The service adds a request i
 Supplier clients can include a stable `idempotency_key` when uploading a file, creating an offer draft or publishing an offer or extraction. Reuse it only for retries of the same operation and content. Review a new draft after a revision conflict.
 
 Search and approval check the same supplier claims. Unit symbols retain prefix case. Required evidence must match a reviewed field such as the document type, standard or certificate ID. Filenames are display metadata. Dates should be ISO calendar dates or timestamps with a time zone. An expired, future-dated, contradictory or incorrectly scoped link disqualifies the offer.
+
+## Marketplace visibility
+
+### Supplier writes
+
+Publishing a new offer keeps it private to the workspace. Treat an absent `marketplace` flag on an existing supplier offer as unlisted. To change visibility, use the published offer’s workspace ID, original offer ID and current supplier revision. Only a supplier authorized to manage that offer may make this request.
+
+```http
+PUT /api/v1/workspaces/{workspace_id}/catalogue/{offer_id}/marketplace
+Authorization: Bearer <Firebase ID token>
+Content-Type: application/json
+
+{"listed":true,"expected_revision":"<current source_revision>"}
+```
+
+On success replace the supplier’s local offer with the returned current offer. If the revision matches and visibility is already as requested, the revision stays unchanged. On a stale revision (409), refresh the catalogue and review the current offer before retrying.
+
+The listing stays active across later published edits, including stock and price changes. To withdraw it, send `listed: false` with the latest revision. The offer remains published in the workspace and future edits stay private until it is listed again.
+
+### Buyer reads
+
+Signed-in, verified buyers automatically search both sources through `GET /catalogue?sourcing=true`, `POST /runs/{id}/execute` and live catalogue lookup. No membership in the seller’s workspace is needed for marketplace access. Exclude own supply and duplicates across sources. An offer already available in the buyer’s active workspace appears once as a workspace offer.
+
+| Buyer result | Representation |
+| --- | --- |
+| Workspace | Omit `marketplace`. Use the authorized workspace offer and its normal provenance and evidence permissions. |
+| Global marketplace | Set `marketplace: true`. Full offers use an opaque `market_`-prefixed `offer_id` and opaque supplier and revision references. Keep these values unchanged for downstream checks. |
+
+The marketplace business fields are limited to `supplier_name`, `product_name`, `profile_id`, `profile_version`, `quantity`, `unit`, `price_minor`, `currency`, `lead_days`, `observed_at`, `published_at` and `expires_at`. Never expose the source workspace, private identifiers, product attributes, contact details, documents or linked evidence. Empty attribute and evidence containers convey no private data. A marketplace listing alone cannot satisfy required evidence.
+
+Use the selected proposal’s exact offer ID and run ID for review in the buyer’s workspace. Recheck the current listing and revision before saving an approved draft. A changed or withdrawn listing requires a fresh search.
 
 ## Python interfaces
 
@@ -94,8 +127,8 @@ The browser opens `/ws/v1/live` with `{wid, token, conversation: true, side: "bu
 
 After `ready`, send 16 kHz mono PCM16 LE or `{type: "message", text}` (up to 1,000 characters). The server streams 24 kHz audio, `transcript` and `assistant` deltas with a final flag, `tool` started/completed events and recoverable `notice` messages. Stop playback on `interrupted`. Send plain `stop` to end. Conversational sessions allow up to 240 seconds, 30 typed messages and 12 tool calls.
 
-- Buyer tools emit `catalogue` for preliminary listings, then `search_started` with the requirement and run ID for the event stream. `search_result` contains the validated proposal and summary. `review_offer` opens review for an eligible offer in the latest result. Each new search creates a separate saved request and run. The manual picker uses `GET /catalogue?sourcing=true` to exclude the buyer's supply.
-- The supplier tool `fill_listing` emits `supplier_draft` with validated fields, missing keys and a summary. The form accepts price in major units and converts it for submission. The tool has no storage or publication capability.
+- Buyer tools emit `catalogue` for preliminary matches from both sources. Mark marketplace matches with `marketplace: true` and keep their evidence count at zero. A full search emits `search_started` with the requirement and run ID for the event stream. `search_result` contains the same proposal as `/execute`, plus the requirement and summary. `review_offer` opens review for an eligible offer in the latest result. Each new search creates a separate saved request and run.
+- The supplier tool `fill_listing` emits `supplier_draft` with validated fields, missing keys and a summary. The form accepts price in major units and converts it for submission. The tool cannot save, publish, list or hide an offer.
 
 Neither conversation can approve, send or reserve. Use the authenticated review and confirmation routes for an unsent quote draft.
 

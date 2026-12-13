@@ -90,6 +90,29 @@
 .sp .sp-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .sp .sp-pending { background: #fff2d6; color: #855502; }
 .sp .sp-warning { color: #9b420d; }
+.sp .sp-market { display: flex; flex-direction: column; align-items: flex-start; }
+.sp .sp-visibility, .sp .sp-visibility-note {
+  display: flex; align-items: center; gap: 6px; color: var(--muted);
+  background: #f0f3f2; border-radius: 7px; padding: 5px 9px; font-size: .8rem; font-weight: 600;
+}
+.sp .sp-visibility svg { width: 15px; height: 15px; }
+.sp .sp-listed { background: #e4f4ec; color: #07634d; }
+.sp .sp-market .sp-link { font-size: .85rem; padding-inline: 0; text-align: left; }
+.sp .sp-visibility-note { align-items: flex-start; gap: 10px; padding: 12px; font-weight: 400; }
+.sp .sp-visibility-note svg { margin-top: 2px; }
+.sp .sp-market-summary dl { margin: 9px 0 12px; }
+.sp .sp-market-summary dl > div { padding-block: 6px; }
+.sp .sp-market-review strong { color: var(--ink); }
+@media (min-width: 1021px) {
+  .sp .sp-market-cell { white-space: nowrap; width: 1%; }
+  .sp thead th { overflow-wrap: normal; }
+}
+@media (min-width: 1021px) and (max-width: 1160px) {
+  .sp table:has(.sp-market-cell) :is(th, td) { padding-inline: 10px; }
+}
+@media (max-height: 460px) {
+  .sp .sp-market-review .sp-footer { position: static; }
+}
 .sp .sp-empty { display: grid; justify-items: center; padding: clamp(40px, 8vw, 100px) 18px; text-align: center; gap: 10px; border-top: 1px solid var(--line); }
 .sp .sp-empty p { max-width: 42ch; margin-bottom: 8px; }
 .sp .sp-symbol { display: grid; place-items: center; width: 60px; height: 60px; background: #e8f4ef; color: var(--teal); border-radius: 18px; margin-bottom: 8px; }
@@ -209,6 +232,8 @@
   .sp tbody tr > :is(:first-child,:last-child) { grid-column: 1 / -1; padding: 0; width: 100%; white-space: normal; text-align: left; }
   .sp td[data-label]::before { content: attr(data-label); display: block; font-size: .76rem; color: var(--muted); margin-bottom: 4px; }
   .sp table .sp-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .sp .sp-market-cell { grid-column: 1 / -1; }
+  .sp .sp-market { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 16px; }
 }
 @media (max-width: 640px) {
   .sp .sp-top { margin-bottom: 20px; }

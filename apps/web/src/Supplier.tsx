@@ -4,7 +4,7 @@ import BotMotion, { useReducedMotion } from './BotMotion';
 import { SupplierVoice, type SupplierDraftEvent } from './Voice';
 import { applyListing, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
 import {
-  columns, digest, evidenceChanged, label, localTime, message, money, parseCsv, productInput, profiles, retryIdentity,
+  changeMarketplace, columns, digest, evidenceChanged, label, localTime, marketplaceDetails, message, money, parseCsv, productInput, profiles, retryIdentity,
   stamp, startEdit, stockText, submitWrite, toFields,
   type Draft, type Edit, type Evidence, type Fields, type ImportRow, type Offer, type Pair, type Profile,
 } from './supplierCatalogue';
@@ -25,6 +25,8 @@ const icons = {
   download: 'M12 3v13m-5-5 5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2',
   close: 'M6 6l12 12M6 18 18 6',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   refresh: 'M20 10a8 8 0 1 0-1 6M20 4v6h-6',
   file: 'M6 2h8l5 5v15H5V2h1m8 0v6h5M9 12h6m-6 4h4',
   box: 'M3 7l9-5 9 5v10l-9 5-9-5Zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5',
@@ -257,6 +259,44 @@ function Details({ fields }: { fields: Fields }) {
     <div key={key}><dt>{label(key)}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
+export function MarketplaceReview({ offer, workspace, confirm, close, busy, error }: {
+  offer: Offer; workspace: string; confirm: () => void; close: () => void; busy: string; error: string;
+}) {
+  const hiding = offer.marketplace === true;
+  return <div className="sp-market-review">
+    <div className="sp-body">
+      {hiding ? <>
+        <div>
+          <h3>{offer.product_name}</h3>
+          <p>{offer.supplier_name} · {workspace}</p>
+        </div>
+        <p>Buyers outside this workspace will no longer find this offer in marketplace searches.
+          It stays published in {workspace}.</p>
+        <p>Future edits stay private to this workspace until you list the offer again.</p>
+      </> : <>
+        <p>Signed-in, verified buyers worldwide can find this offer without joining your workspace ({workspace}).</p>
+        <p><strong>Future edits stay listed.</strong> Published price and stock changes update the listing.
+          Choose Hide from marketplace to withdraw it.</p>
+        <div className="sp-market-summary">
+          <strong>What buyers can see</strong>
+          <Details fields={marketplaceDetails(offer)} />
+          <p>Attributes, documents and contact details stay private. Check the names and unit above for sensitive information.</p>
+        </div>
+        {(Number(offer.quantity) === 0 || (offer.expires_at && Date.parse(offer.expires_at) <= Date.now())) &&
+          <p className="sp-warning">This offer is expired or out of stock. It can appear in searches once you update it.</p>}
+      </>}
+    </div>
+    <div className="sp-footer">
+      {error ? <button className="sp-primary" onClick={close}>Refresh catalogue</button> : <>
+        <button onClick={close}>Cancel</button>
+        <button className="sp-primary" data-testid="marketplace-confirm" onClick={confirm}>
+          {busy || (hiding ? 'Confirm hiding' : 'Confirm listing')}
+        </button>
+      </>}
+    </div>
+  </div>;
+}
+
 function ReviewProduct({ draft, original, files, back, publish }: {
   draft: Draft; original?: Offer; files: Evidence[]; back: () => void; publish: () => void;
 }) {
@@ -266,6 +306,12 @@ function ReviewProduct({ draft, original, files, back, publish }: {
     <div className="sp-body">
       <div><span className="sp-badge sp-pending">Unpublished draft</span><h3>{draft.product_name}</h3>
         <p>{draft.supplier_name} · {draft.supplier_id} · {label(draft.profile_id)} v1</p></div>
+      <div className="sp-visibility-note">
+        <Icon name={original?.marketplace ? 'globe' : 'lock'} />
+        <p>{original?.marketplace
+          ? 'This offer stays listed on the global marketplace. Publishing updates the details visible to verified buyers, including price and stock.'
+          : 'Publishing shares this offer only within your workspace. You can list it on the marketplace separately after publication.'}</p>
+      </div>
       <Details fields={{
         Stock: (original ? stockText(original) + ' → ' : '') + stockText(draft),
         Price: money(draft) + ' per ' + draft.unit,
@@ -394,6 +440,7 @@ function ImportList({ rows, load, open }: {
 
 type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportRow[]; row?: number; listing?: Listing };
 type Panel =
+  | { kind: 'marketplace'; offer: Offer }
   | { kind: 'import'; rows: ImportRow[] }
   | ({ kind: 'edit' } & Editing)
   | ({ kind: 'review'; draft: Draft; retry: Awaited<ReturnType<typeof retryIdentity>> } & Editing)
@@ -401,8 +448,9 @@ type Panel =
   | { kind: 'document'; file: Evidence }
   | { kind: 'fields'; file: Evidence; extraction: Extraction; manual: boolean };
 
-function ProductTable({ offers, files, edit }: {
+function ProductTable({ offers, files, edit, marketplace }: {
   offers: Offer[]; files: Evidence[]; edit: (offer: Offer, stock: boolean) => void;
+  marketplace: (offer: Offer) => void;
 }) {
   const evidence = new Map(files.map(f => [f.file_id, f]));
   const [, tick] = useState(0);
@@ -422,21 +470,29 @@ function ProductTable({ offers, files, edit }: {
     };
   }, [nextExpiry, now]);
   return <table aria-label="Published offers">
-    <thead><tr><th>Product</th><th>Available stock</th><th>Unit price</th><th>Evidence</th><th>Publication</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Product</th><th>Available stock</th><th>Unit price</th><th>Evidence</th><th>Visibility</th><th>Actions</th></tr></thead>
     <tbody>{offers.map(p => <tr key={p.offer_id}>
-      <th scope="row"><strong>{p.product_name}</strong><small>{label(p.profile_id)} v1 · {p.supplier_name}</small></th>
-      <td data-label="Stock"><strong>{stockText(p)}</strong><small>Observed · {stamp(p.observed_at)}</small></td>
+      <th scope="row"><strong>{p.product_name}</strong><small>{label(p.profile_id)} v1 · {p.supplier_name}</small>
+        <small>Published · {stamp(p.published_at)}</small></th>
+      <td data-label="Stock"><strong>{stockText(p)}</strong><small>Observed · {stamp(p.observed_at)}</small>
+        {p.expires_at && <small className={Date.parse(p.expires_at) <= now ? 'sp-warning' : ''}>
+          {Date.parse(p.expires_at) <= now ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
+      </td>
       <td data-label="Unit price">{money(p)}<small>per {p.unit}</small></td>
       <td data-label="Evidence"><span>{p.evidence_ids.length ? p.evidence_ids.length + ' linked' : 'None'}</span>
         {evidenceChanged(p, evidence) ?
           <small className="sp-warning">Evidence changed. Review and republish to restore buyer visibility.</small> :
           !!p.invalid_evidence_ids?.length && <small className="sp-warning">Check evidence. Edit the links to restore buyer visibility.</small>}
       </td>
-      <td data-label="Publication">
-        <span className="sp-badge">Published</span>
-        <small>{stamp(p.published_at)}</small>
-        {p.expires_at && <small className={Date.parse(p.expires_at) <= now ? 'sp-warning' : ''}>
-          {Date.parse(p.expires_at) <= now ? 'Expired' : 'Expires'} · {stamp(p.expires_at)}</small>}
+      <td className="sp-market-cell">
+        <div className="sp-market">
+          <span className={'sp-visibility' + (p.marketplace ? ' sp-listed' : '')} data-testid="marketplace-status">
+            <Icon name={p.marketplace ? 'globe' : 'lock'} />{p.marketplace ? 'Listed on marketplace' : 'Workspace only'}
+          </span>
+          <button className="sp-link" data-testid="marketplace-action" onClick={() => marketplace(p)}>
+            {p.marketplace ? 'Hide from marketplace' : 'List on marketplace'}
+          </button>
+        </div>
       </td>
       <td><div className="sp-actions"><button onClick={() => edit(p, true)}>Update stock</button>
         <button className="sp-link" onClick={() => edit(p, false)}><Icon name="edit" />Edit</button></div></td>
@@ -514,6 +570,9 @@ function Catalogue({ session, supplierId, select }: {
     setPanel(next); setError(''); setNotice('');
   }
   function close() {
+    // A lost response may mean the change took effect. Discard the old
+    // revision and reload before allowing a new visibility decision.
+    if (panel?.kind === 'marketplace' && error) refreshCatalogue();
     if (panel && (panel.kind === 'edit' || panel.kind === 'review') && panel.batch)
       open({ kind: 'import', rows: panel.batch });
     else open(null);
@@ -556,7 +615,19 @@ function Catalogue({ session, supplierId, select }: {
       setOffers(prev => [result, ...prev.filter(p => p.offer_id !== result.offer_id)]);
       open(batch ? { kind: 'import', rows: batch.map(r => r.row === row ? { ...r, edit: value, published: true } : r) } : null);
       switchView(false);
-      setNotice(result.product_name + ' published with ' + stockText(result) + ' available.');
+      setNotice(result.product_name + ' published with ' + stockText(result) + ' available. ' +
+        (result.marketplace ? 'The marketplace listing has been updated.' : 'Visible only in this workspace.'));
+    });
+  }
+  function updateVisibility(offer: Offer) {
+    return run(offer.marketplace ? 'Hiding listing…' : 'Listing offer…', async () => {
+      const path = '/catalogue/' + encodeURIComponent(offer.offer_id) + '/marketplace';
+      const updated = await changeMarketplace(offer, body => api<Offer>(session, path, body, 'PUT'));
+      setOffers(previous => previous.map(item => item.offer_id === updated.offer_id ? updated : item));
+      open(null);
+      setNotice(updated.product_name + (updated.marketplace
+        ? ' is listed on the global marketplace. Future published edits will update the listing.'
+        : ' is hidden from the marketplace and stays published in this workspace.'));
     });
   }
   function recordFile(file: Evidence) {
@@ -628,6 +699,10 @@ function Catalogue({ session, supplierId, select }: {
   function renderPanel(current: Panel): [string, ReactNode, DocumentStage?] {
     const standby = session.extraction ? 'idle' : 'off';
     switch (current.kind) {
+      case 'marketplace':
+        return [current.offer.marketplace ? 'Hide from marketplace?' : 'List on the global marketplace?',
+          <MarketplaceReview offer={current.offer} workspace={session.workspace_name || session.workspace_id}
+            confirm={() => updateVisibility(current.offer)} close={close} busy={busy} error={error} />];
       case 'edit':
         return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
           <ProductForm value={current.value} change={changeProduct}
@@ -730,7 +805,7 @@ function Catalogue({ session, supplierId, select }: {
             <button onClick={add}><Icon name={documents ? 'upload' : 'add'} />{documents ? 'Upload first document' : 'Add first product'}</button>}
         </div> : documents ?
           <EvidenceTable files={visibleFiles} open={file => open({ kind: 'document', file })} /> :
-          <ProductTable offers={visibleOffers} files={files} edit={(offer, stock) =>
+          <ProductTable offers={visibleOffers} files={files} marketplace={offer => open({ kind: 'marketplace', offer })} edit={(offer, stock) =>
             open({ kind: 'edit', value: startEdit(name, offer), original: offer, stock })} />}
     </div>
     {panel && <Dialog title={title} busy={busy} error={error} close={close} stage={stage}>{content}</Dialog>}

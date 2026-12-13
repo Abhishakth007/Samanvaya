@@ -22,7 +22,7 @@ export type Product = {
   expires_at: string | null;
 };
 type Snapshot = Product & { offer_id: string; evidence_revisions: Fields; invalid_evidence_ids?: string[] };
-export type Offer = Snapshot & { source_revision: string; published_at: string };
+export type Offer = Snapshot & { source_revision: string; published_at: string; marketplace?: boolean };
 export type Draft = Snapshot & { draft_id: string };
 export type Evidence = {
   file_id: string;
@@ -61,6 +61,38 @@ export function stockText(p: Product) {
   const count = BigInt(whole).toLocaleString('en-IN') + (fraction ? '.' + fraction : '');
   return count + ' ' + (p.unit === 'piece' && !/^0*1(\.0+)?$/.test(p.quantity) ? 'pieces' : p.unit);
 }
+
+// The preview is deliberately limited to the fields shared across workspaces.
+export function marketplaceDetails(offer: Offer): Fields {
+  return {
+    Supplier: offer.supplier_name,
+    Product: offer.product_name,
+    Profile: label(offer.profile_id) + ' v1',
+    Stock: stockText(offer),
+    'Unit price': money(offer) + ' per ' + offer.unit,
+    'Lead time': offer.lead_days == null ? 'Unknown' : offer.lead_days + (offer.lead_days === 1 ? ' day' : ' days'),
+    Observed: stamp(offer.observed_at),
+    Published: stamp(offer.published_at),
+    Expires: stamp(offer.expires_at),
+  };
+}
+
+export async function changeMarketplace(offer: Offer,
+  send: (body: { listed: boolean; expected_revision: string }) => Promise<Offer>) {
+  const listed = offer.marketplace !== true;
+  const updated = await send({ listed, expected_revision: offer.source_revision }).catch(error => {
+    const status = error?.status;
+    if (status === 409) throw Error('This product changed. Refresh the catalogue and review the latest version.');
+    if (status === 401 || status === 403) throw Error('You no longer have access to change this listing. Check your session and workspace.');
+    throw Error('Could not confirm the visibility change. Refresh the catalogue to check the current listing.');
+  });
+  if (updated?.offer_id !== offer.offer_id || updated.supplier_id !== offer.supplier_id ||
+      updated.marketplace !== listed || !updated.source_revision || updated.source_revision === offer.source_revision) {
+    throw Error('Could not verify the updated marketplace listing.');
+  }
+  return updated;
+}
+
 export function message(error: unknown) {
   if (error instanceof Error && 'status' in error && error.status === 409)
     return 'This record changed. Close this window and refresh the catalogue before reviewing the latest version.';

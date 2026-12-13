@@ -8,7 +8,10 @@ import { appendCaption, startVoice, type Caption, type ListingField, type Mode, 
 import './voice.css';
 
 export type CatalogueMatch = Pick<Offer, 'supplier_name' | 'product_name' | 'unit' | 'quantity' |
-  'price_minor' | 'currency' | 'lead_days' | 'profile_id' | 'source_revision'> & { evidence_count: number };
+  'price_minor' | 'currency' | 'lead_days' | 'profile_id' | 'source_revision' | 'marketplace'> & {
+  offer_id?: string;
+  evidence_count: number;
+};
 
 export type ConversationEvent =
   | { type: 'tool'; name: string; state: 'started' | 'completed' }

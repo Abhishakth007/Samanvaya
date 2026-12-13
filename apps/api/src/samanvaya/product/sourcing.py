@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from starlette.concurrency import run_in_threadpool
 
 from ..intelligence.service import AgentServiceImpl
+from . import marketplace
 from .access import budget, context, own_supply as _own_supply, require_role, personal
 from .evidence_policy import checked_evidence_labels, evidence_label
 from .matching import matches_product, product_terms, units_match
@@ -244,6 +245,13 @@ def _project(data, fields):
     return {key: data[key] for key in fields if key in data}
 
 
+def _buyer_offer(row):
+    projected = _project(row, _OFFER_FIELDS)
+    if row["offer_id"].startswith("market_"):
+        projected["marketplace"] = True
+    return projected
+
+
 class SourcingGateway:
     """One authenticated run. Only linked, published evidence is available to tools."""
 
@@ -265,8 +273,9 @@ class SourcingGateway:
             raise _changed()
         if not self._searched:
             rows = await run_in_threadpool(store.list, self.ctx.workspace_id, "offers")
+            rows.extend(await run_in_threadpool(marketplace.discover, self.ctx))
             self.offers = {
-                row["offer_id"]: _project(row, _OFFER_FIELDS)
+                row["offer_id"]: _buyer_offer(row)
                 for row in rows if _published(row, requirement, self.ctx.workspace_id)
                 and not _own_supply(self.ctx, row)
             }
@@ -361,7 +370,7 @@ def _check_terms(req, offer, now):
             raise _changed()
 
 
-def _current_result(read, ctx, run):
+def _current_result(read, ctx, run, tx=None):
     """Rebuild the exact result from published records, avoiding a large run document."""
     if run.get("invalidated"):
         raise _changed()
@@ -372,12 +381,12 @@ def _current_result(read, ctx, run):
     offers = []
     files = {}
     for oid in result["candidate_offer_ids"]:
-        offer = read("offers", oid)
+        offer = marketplace.resolve(ctx, oid, tx) if oid.startswith("market_") else read("offers", oid)
         if (not _published(offer, req, ctx.workspace_id) or offer["offer_id"] != oid
                 or _own_supply(ctx, offer)):
             raise _changed()
         _check_terms(req, offer, now)
-        offers.append(_project(offer, _OFFER_FIELDS))
+        offers.append(_buyer_offer(offer))
         versions[oid] = offer["source_revision"]
         labels = set()
         for fid in offer["evidence_ids"]:
@@ -414,7 +423,7 @@ def _claim(ctx, run_id):
         run = _owned(ctx, tx.get("runs", run_id))
         if run["status"] == "completed":
             _check_request(tx, ctx, run["requirement"])
-            return {**run, "result": _current_result(tx.get, ctx, run)}
+            return {**run, "result": _current_result(tx.get, ctx, run, tx)}
         if run["status"] == "running":
             if _end(run["timeout_at"]) <= _now():
                 _failure(tx, ctx, run, "timeout")
@@ -464,7 +473,7 @@ def _finish(ctx, gateway, proposal: SourcingProposal):
             raise _changed()
         _check_request(tx, ctx, req)
         completed = {**run, "status": "completed", "result": result, "proposal_hash": proposal_hash}
-        full = _current_result(tx.get, ctx, completed)
+        full = _current_result(tx.get, ctx, completed, tx)
         if _now() >= _end(run["timeout_at"]):
             raise TimeoutError
         _append(tx, ctx, completed, {
@@ -555,7 +564,7 @@ def _snapshot(tx, ctx, run_id, offer_id, *, confirming=False):
     req = run["requirement"]
     try:
         _check_request(tx, ctx, req)
-        result = _current_result(tx.get, ctx, run)
+        result = _current_result(tx.get, ctx, run, tx)
     except HTTPException as exc:
         if exc.status_code != 409:
             raise
@@ -607,7 +616,7 @@ def _draft(record, stale):
     }
 
 
-def _historical_draft(ctx, record, read):
+def _historical_draft(ctx, record, read, tx=None):
     req = record["requirement"]
     current = read("requests", req["request_id"])
     stale = (not current or current["uid"] != ctx.uid or current["requirement"] != req
@@ -617,7 +626,7 @@ def _historical_draft(ctx, record, read):
             run = read("runs", record["run_id"])
             if not run or run["uid"] != ctx.uid or run.get("proposal_hash") != record["proposal_hash"]:
                 raise _changed()
-            _current_result(read, ctx, run)
+            _current_result(read, ctx, run, tx)
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
@@ -645,7 +654,7 @@ def confirm(approval_id: ID, body: Confirmation, ctx: RequestContext = Depends(c
             if prior["approval_id"] != approval_id:
                 raise HTTPException(409, "Idempotency key already used.")
             draft = _owned(ctx, tx.get("drafts", prior["draft_id"]))
-            return _historical_draft(ctx, draft, tx.get)
+            return _historical_draft(ctx, draft, tx.get, tx)
         if record.get("draft_id"):
             raise HTTPException(409, "This review has already been approved.")
         if _now() >= _end(record["expires_at"]):

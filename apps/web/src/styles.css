@@ -32,11 +32,19 @@
 .sam-account h1{margin:0;letter-spacing:-1px;font-size:clamp(27px,4vw,34px)}
 .sam-identity{font-size:14px;color:#536763;margin:3px 0 22px}
 .sam-identity strong{color:#113e35}
-.sam-guide{padding:22px 26px;background:#e5efe9;color:#113e35;border-radius:14px}
+.sam-guide{padding:22px 26px 10px;background:#e5efe9;color:#113e35;border-radius:14px}
 .sam-account h2{font-size:22px;letter-spacing:-.6px;margin:0;line-height:1.25}
 .sam-guide p,.sam-guide ol{font-size:14px;color:#355c52}
-.sam-guide p{margin:7px 0 18px;max-width:95ch}
-.sam-guide ol{margin:0;padding:17px 0 0;border-top:1px solid #c3d9ce;list-style:none;counter-reset:step;display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:24px}
+.sam-guide p{margin:6px 0 0;max-width:95ch}
+.sam-guide-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px 32px;margin:18px 0}
+.sam-guide-actions h3{font-size:16px;margin:0}
+.sam-guide a{color:#00584a;font-weight:650;text-underline-offset:3px}
+.sam-guide details{border-top:1px solid #bfd6cb}
+.sam-guide summary{cursor:pointer;font-size:14px;font-weight:630;padding:11px 0;color:#064f41}
+.sam-guide summary::marker{color:#007263}
+.sam-guide summary:focus-visible{outline:3px solid #3b8cbb;outline-offset:2px}
+.sam-guide details p{margin:0 0 16px}
+.sam-guide ol{margin:0;padding:4px 0 16px;list-style:none;counter-reset:step;display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:24px}
 .sam-guide li{counter-increment:step;position:relative;padding-left:35px}
 .sam-guide li::before{content:counter(step);position:absolute;left:0;top:-1px;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:#0a5d4e;color:white;font-weight:650;font-size:13px}
 .sam-guide strong{display:block;margin-bottom:5px;font-size:15px;color:#113e35}
@@ -63,7 +71,7 @@
 .sam-member .sam-link{color:#944621;flex:none}
 .sam-notice{background:#173d35;color:white;border-radius:10px;padding:12px 16px;font-size:14px;overflow-wrap:anywhere;scroll-margin:12px}
 @media(max-width:850px){
-.sam-guide{padding:18px}
+.sam-guide{padding:18px 18px 6px}
 .sam-guide ol{grid-template-columns:1fr;gap:16px}
 .sam-guide strong{margin-bottom:2px}
 .sam-grid{grid-template-columns:minmax(0,1fr)}

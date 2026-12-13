@@ -16,15 +16,31 @@ The production configuration uses Google Cloud Identity Platform with the Fireba
 | `GET /api/v1/ping` | Frontend/backend contract check |
 | `GET /api/v1/me` | Returns the authenticated workspace and roles |
 
-## Working with a trading partner
+## Buying and selling
 
-Think of a workspace as a private room with one shared catalogue. Switching tabs changes what you do in that room. It keeps your identity, so your own stock is excluded from buyer searches.
+Each account starts with a private workspace. **Publishing a new offer keeps it in that workspace.** Existing products stay private too, unless a supplier explicitly lists them on the global marketplace. Verified buyers can find listed offers from their own workspace without exchanging IDs or joining another company’s workspace.
 
-1. The person joining signs in separately, opens **Workspace** and shares **Your user ID** with the owner.
-2. The owner opens **Workspace → Manage access**, enters that user ID and chooses a role. Choose **Buyer** if the owner sells the stock. Choose **Supplier** if the owner wants to buy, and give the supplier a unique supplier ID. People with the same supplier ID can manage the same inventory.
-3. The owner saves access and shares **Current workspace ID**. The new member enters it under **Switch workspace** and chooses **Open workspace**. Check the name before publishing or searching.
-4. Under **Supplier → Add product**, choose **Start voice** or type what is available. Answer follow-up questions, correct the fields, review and publish. A draft stays private until publication.
-5. The other person opens **Buyer**, asks who has the product, then gives a quantity, destination and date. Try changing the quantity in the same conversation. Check the supplier, price and outstanding questions before opening a review.
+### Find offers as a buyer
+
+1. Sign in with a verified account and open **Buyer**. Catalogue previews and full searches automatically combine **Workspace** offers with other suppliers’ **Global marketplace** listings. Your own supply and duplicate results are excluded.
+2. Select **Browse offers** to filter by product, supplier or profile. Choose **All**, **Workspace** or **Global** to narrow the list, then **Use in request** to start from an offer. You can also ask the **Sourcing Manager** by voice or text, or select **Use request form**.
+3. Give the product, quantity, unit, destination and deadline. Add any budget or evidence requirements. Follow the sourcing team’s activity and compare eligible offers. You can change the quantity in the same conversation.
+4. Check the supplier, price, dates and unresolved questions. Marketplace listings provide no supporting documents. **Review offer** opens a review. Only **Approve and create draft RFQ** saves an unsent request for quotation. Nothing is sent, reserved or ordered.
+
+### List or hide a product as a supplier
+
+1. In **Supplier → Add product**, describe the product by voice or text, or fill in the form. Check the stock, unit price, currency, lead time and dates. Select **Review draft**, then **Publish offer**.
+2. To reach verified buyers outside your workspace, open **Supplier → Products** and choose **List on marketplace** for the published product. Skip this step to keep it **Workspace only**. Each product has its own setting.
+3. Check the preview before choosing **Confirm listing**. Signed-in, verified marketplace buyers see only the supplier name, product name, profile, stock and unit, price and currency, lead time and dates. Product attributes, documents and contact details stay private. Keep sensitive information out of visible names and units.
+4. The listing stays active through later published edits, including stock and price changes. Choose **Hide from marketplace → Confirm hiding** to withdraw it from marketplace searches. The product stays published in your workspace.
+
+### Share a private workspace only if needed
+
+Use membership when a partner needs access to a private catalogue. Marketplace discovery requires no invitation.
+
+1. The person joining signs in separately, opens **Workspace** and sends **Your user ID** to the owner.
+2. In **Workspace → Manage access**, the owner enters that user ID. A supplier inviting a buyer chooses **Buyer**. A buyer inviting a supplier chooses **Supplier** and assigns a unique supplier ID. The owner uses `primary` (`demo` in local preview). Reusing a supplier ID can grant access to existing records.
+3. Select **Add or update member** and send **Current workspace ID** to the member. They paste it into **Switch workspace** and select **Open workspace**. Check the workspace name before publishing or searching. **Return to my workspace** restores the personal workspace.
 
 ## Architecture
 
@@ -54,7 +70,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. Vite proxies API and WebSocket requests to port 8080. For PowerShell, set `$env:SAMANVAYA_LOCAL='1'` before running the server command. The loopback preview uses disposable in-memory records and a test identity. Keep it bound to 127.0.0.1. Cloud Run disables that shortcut. To try the flow locally, publish a product in Supplier, then request a smaller quantity of the same product in Buyer. Model integrations require separate configuration.
+Open `http://127.0.0.1:5173`. Vite proxies API and WebSocket requests to port 8080. For PowerShell, set `$env:SAMANVAYA_LOCAL='1'` before running the server command. The loopback preview uses disposable in-memory records and a test identity. Keep it bound to 127.0.0.1. Cloud Run disables that shortcut. Switching tabs retains the same identity, so a product you list will be excluded from your own buyer results. Use separate buyer and supplier identities to test marketplace discovery. Model integrations require separate configuration.
 
 ## Validation
 

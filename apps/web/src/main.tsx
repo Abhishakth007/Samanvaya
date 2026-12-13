@@ -88,7 +88,7 @@ function Login({auth,ready}:{auth:Auth,ready:()=>void}){
     </div>
     <div className="sam-entry"><form className="sam-form" onSubmit={submit}>
     <h1 ref={heading} tabIndex={-1}>{{login:'Welcome back',signup:'Create your workspace',verify:'Check your inbox',reset:'Reset your password'}[mode]}</h1>
-    <p>{mode==='verify'?'Verify '+email+' using your email link, then return here to continue.':mode==='signup'?'Your workspace starts private. You can add buyers and suppliers later.':mode==='reset'?'Enter the email address for your account.':'Sign in to your sourcing workspace.'}</p>
+    <p>{mode==='verify'?'Verify '+email+' using your email link, then return here to continue.':mode==='signup'?'Your workspace starts private. Search the marketplace after verification and choose which offers to list.':mode==='reset'?'Enter the email address for your account.':'Sign in to your sourcing workspace.'}</p>
     {mode!=='verify'&&<label>Email address<input type="email" required readOnly={busy} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@company.com"/></label>}
     {(mode==='login'||mode==='signup')&&<label>Password<input type="password" required readOnly={busy} minLength={mode==='signup'?10:1} autoComplete={mode==='login'?'current-password':'new-password'} value={password} onChange={e=>setPassword(e.target.value)} placeholder={mode==='signup'?'At least 10 characters':'Enter your password'}/></label>}
     {notice&&<div role="alert">{notice}</div>}
@@ -131,20 +131,43 @@ function CopyId({label,value,hint}:{label:string,value:string,hint:string}){
   </div>
 }
 
-function WorkspaceGuide(){
+function WorkspaceGuide({roles}:{roles:string[]}){
   return <section className="sam-guide" aria-labelledby="guide-title">
-    <h2 id="guide-title">Share a workspace</h2>
-    <p>Each account starts with a private workspace. Use separate sign-ins and choose one workspace to share.
-      Buyers get recommendations from other suppliers’ published offers in that workspace. Your own listings are excluded.</p>
-    <ol>
-      <li><strong>Share your user ID</strong>
-        The person joining opens Workspace and sends their user ID to the owner. Keep passwords private.</li>
-      <li><strong>Grant access</strong>
-        The owner enters that ID in Manage access. Suppliers add a <b>Buyer</b>.
-        Buyers add a <b>Supplier</b> and assign a unique supplier ID.</li>
-      <li><strong>Open the shared workspace</strong>
-        After saving, the owner sends back the workspace ID. The member pastes it into Switch workspace and selects Open workspace.</li>
-    </ol>
+    <h2 id="guide-title">Private by default</h2>
+    <p>New and existing offers stay private to this workspace unless a supplier lists them individually.
+      The global marketplace works without sharing your workspace or joining another company’s workspace.</p>
+    <div className="sam-guide-actions">
+      {roles.includes('buyer')&&<div>
+        <h3>Find offers</h3>
+        <p>In <a href="/buyer">Buyer</a>, choose <b>Browse offers</b> or tell the Sourcing Manager the product,
+          quantity, destination and deadline by voice or text. Searches automatically combine workspace offers
+          and global marketplace listings, excluding your own supply and duplicates.</p>
+      </div>}
+      {roles.includes('supplier')&&<div>
+        <h3>List a product</h3>
+        <p>In <a href="/supplier">Supplier</a>, add a product, review the draft and publish the offer.
+          In Products, choose <b>List on marketplace</b>, check the details and select <b>Confirm listing</b>.
+          Published edits, including stock and price changes, stay listed until you choose <b>Hide from marketplace</b> and confirm.</p>
+      </div>}
+    </div>
+    <details>
+      <summary>What can marketplace buyers see?</summary>
+      <p>Signed-in, verified buyers see only supplier and product names, profile, stock and unit,
+        price and currency, lead time and dates. Attributes, documents and contact details stay private.
+        Hiding an offer removes it from marketplace searches and keeps it published in its workspace.</p>
+    </details>
+    <details>
+      <summary>Optional workspace sharing for private collaboration</summary>
+      <ol>
+        <li><strong>Share your user ID</strong>
+          Use separate sign-ins. The person joining opens Workspace and sends their user ID to the owner.</li>
+        <li><strong>Grant access</strong>
+          The owner enters that ID in Manage access. Suppliers add a <b>Buyer</b>.
+          Buyers add a <b>Supplier</b> and assign a unique supplier ID.</li>
+        <li><strong>Open the shared workspace</strong>
+          After saving, the owner sends back the workspace ID. The member pastes it into Switch workspace and selects Open workspace.</li>
+      </ol>
+    </details>
   </section>
 }
 
@@ -237,13 +260,13 @@ function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
 
   return <div className="sam-account"><h1>Workspace settings</h1>
     <p className="sam-identity"><strong>{s.workspace_name}</strong> · {s.email} · {s.roles.join(' / ')}</p>
-    <WorkspaceGuide/>
+    <WorkspaceGuide roles={s.roles}/>
     <div className="sam-grid"><section className="sam-form"><h2>Account IDs</h2>
     <CopyId label="Your user ID" value={s.uid} hint="Share this ID with the owner when joining a workspace."/>
     <CopyId label="Current workspace ID" value={s.workspace_id}
       hint={admin?'Send this ID to members after granting access.':'Use this ID to reopen this workspace.'}/>
     <h2 className="sam-divider">Switch workspace</h2>
-    <p>Paste the ID the owner sent you. Open Buyer to search or Supplier to publish in that workspace.</p>
+    <p>To work in a private catalogue you’ve been invited to, paste the ID the owner sent you.</p>
     <form onSubmit={e=>{e.preventDefault();void open(String(new FormData(e.currentTarget).get('wid')))}}>
     <label>Workspace ID<input required name="wid" autoComplete="off" spellCheck={false}/></label><button disabled={saving}>Open workspace</button></form>
     {switching&&<p role="status">Opening workspace…</p>}
@@ -259,7 +282,7 @@ function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
     }}>
     <label>Member’s user ID<input name="uid" required autoComplete="off" spellCheck={false}/></label>
     <label>Role<select name="role" aria-describedby="role-info" value={role} onChange={e=>setRole(e.target.value)}><option value="buyer">Buyer</option><option value="supplier">Supplier</option></select></label>
-    <p id="role-info">{role==='buyer'?'Buyers can search published offers in this workspace. No supplier ID is needed.':'Suppliers can manage listings in their assigned catalogue.'}</p>
+    <p id="role-info">{role==='buyer'?'Buyers gain access to this workspace’s private offers. No supplier ID is needed.':'Suppliers can manage their assigned catalogue and choose which products to list on the marketplace.'}</p>
     {role==='supplier'&&<>
       <label>Supplier ID for supplier access<input name="supplier_id" required aria-describedby="supplier-id-info" autoComplete="off" spellCheck={false}/></label>
       <p id="supplier-id-info">Choose a unique ID for each supplier using letters, numbers, hyphens or underscores (1–64 characters).
@@ -270,7 +293,7 @@ function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
     {feedback('members')}
     <h3>Workspace members</h3>
     {loading?<p role="status">Loading members…</p>:members===null?<button className="sam-link" disabled={locked||loading} onClick={loadMembers}>Reload members</button>:
-    members.length===0?<p>Only you have access so far.</p>:
+    members.length===0?<p>Only you are a member of this workspace.</p>:
     members.map(m=><div key={m.uid} className="sam-member"><span id={'member-'+m.uid}>{m.uid} · {m.roles.join(', ')} {m.supplier_ids.join(', ')}</span>{' '}
       <button className="sam-link" disabled={locked} aria-label={members.length>1?'Remove '+m.uid:undefined} aria-describedby={'member-'+m.uid}
         onClick={()=>{if(confirm('Remove access for '+m.uid+'?'))void update('members',()=>assign(m.uid,'remove'))}}>Remove</button></div>)}
