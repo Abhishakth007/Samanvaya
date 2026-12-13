@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Self
 
 from ...product.ports import DocumentContent
+from ..observability import record_model_operation, start_timer
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,8 @@ class VertexGemini:
         from google.genai import types
 
         document = isinstance(data, DocumentContent)
+        operation = "document" if document else "text"
+        started = start_timer()
         seconds = 40 if document else 8
         content = (
             types.Part.from_bytes(data=data.content, mime_type=data.media_type)
@@ -42,22 +45,28 @@ class VertexGemini:
             api_version="v1", timeout=seconds * 1000,
             retry_options=types.HttpRetryOptions(attempts=1),
         )
-        async with asyncio.timeout(seconds):
-            async with genai.Client(
-                vertexai=True,
-                project=self.project,
-                location=self.location,
-                http_options=options,
-            ).aio as client:
-                response = await client.models.generate_content(
-                    model=self.model,
-                    contents=content,
-                    config=types.GenerateContentConfig(
-                        system_instruction=instruction,
-                        temperature=0,
-                        max_output_tokens=4096 if document else 1024,
-                        response_mime_type="application/json",
-                        response_json_schema=schema,
-                    ),
-                )
-                return json.loads(response.text)
+        try:
+            async with asyncio.timeout(seconds):
+                async with genai.Client(
+                    vertexai=True,
+                    project=self.project,
+                    location=self.location,
+                    http_options=options,
+                ).aio as client:
+                    response = await client.models.generate_content(
+                        model=self.model,
+                        contents=content,
+                        config=types.GenerateContentConfig(
+                            system_instruction=instruction,
+                            temperature=0,
+                            max_output_tokens=4096 if document else 1024,
+                            response_mime_type="application/json",
+                            response_json_schema=schema,
+                        ),
+                    )
+                    result = json.loads(response.text)
+        except BaseException as exc:
+            record_model_operation(operation, started, error=exc)
+            raise
+        record_model_operation(operation, started, response=response)
+        return result

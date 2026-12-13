@@ -14,6 +14,7 @@ from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..product.access import authorize, budget, require_role
+from .observability import record_model_operation, start_timer
 
 router = APIRouter()
 AUTH_SECONDS = 5
@@ -168,18 +169,27 @@ async def _connect(ws: WebSocket) -> None:
     if not (project and location and model):
         raise WebSocketException(1013)
 
-    async with asyncio.timeout(20) as deadline:
-        await asyncio.to_thread(_check_access, hello)
-        config = types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            system_instruction=INSTRUCTIONS,
-        )
-        async with genai.Client(vertexai=True, project=project, location=location).aio as client:
-            async with client.live.connect(model=model, config=config) as session:
-                deadline.reschedule(asyncio.get_running_loop().time() + SESSION_SECONDS)
-                await ws.send_json({"type": "ready", "seconds": SESSION_SECONDS})
-                await _relay(ws, session)
+    started = None
+    try:
+        async with asyncio.timeout(20) as deadline:
+            await asyncio.to_thread(_check_access, hello)
+            started = start_timer()
+            config = types.LiveConnectConfig(
+                response_modalities=[types.Modality.AUDIO],
+                input_audio_transcription=types.AudioTranscriptionConfig(),
+                system_instruction=INSTRUCTIONS,
+            )
+            async with genai.Client(vertexai=True, project=project, location=location).aio as client:
+                async with client.live.connect(model=model, config=config) as session:
+                    deadline.reschedule(asyncio.get_running_loop().time() + SESSION_SECONDS)
+                    await ws.send_json({"type": "ready", "seconds": SESSION_SECONDS})
+                    await _relay(ws, session)
+    except BaseException as exc:
+        if started is not None:
+            record_model_operation("live", started, error=exc)
+        raise
+    assert started is not None
+    record_model_operation("live", started)
 
 
 @router.websocket("/ws/v1/live")

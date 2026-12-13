@@ -48,3 +48,16 @@ jobs:
           cache-dependency-glob: apps/api/uv.lock
       - run: uv sync --locked --group dev
       - run: uv run --no-sync pytest
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Check infrastructure shell syntax
+        shell: bash
+        run: for script in infra/gcp/*.sh; do bash -n "$script"; done
+      - name: Test infrastructure safeguards without cloud access
+        run: python3 -m unittest discover -s infra/tests -v
