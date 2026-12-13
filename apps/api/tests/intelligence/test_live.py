@@ -35,9 +35,6 @@ def server(monkeypatch):
             raise HTTPException(403)
         return RequestContext("uid", wid, frozenset(state.roles), frozenset())
 
-    def budget(ctx, kind):
-        state.calls.append(("budget", ctx.workspace_id, kind))
-
     async def send_realtime_input(**kwargs):
         state.sent.append(kwargs)
         if kwargs.get("audio_stream_end"):
@@ -83,7 +80,6 @@ def server(monkeypatch):
         return SimpleNamespace(aio=aio())
 
     monkeypatch.setattr(live, "authorize", authorize)
-    monkeypatch.setattr(live, "budget", budget)
     monkeypatch.setattr(live.genai, "Client", client)
     app = FastAPI()
     app.include_router(live.router)
@@ -142,15 +138,24 @@ def test_supplier_cannot_connect(server):
     assert [call[0] for call in server.calls] == ["auth"]
 
 
-def test_limit_prevents_connection(server, monkeypatch):
-    def over_limit(ctx, kind):
-        raise HTTPException(429)
+def test_no_daily_live_counter_and_conservative_turn_detection(server, monkeypatch):
+    from samanvaya.product.store import store
 
-    monkeypatch.setattr(live, "budget", over_limit)
-    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
-        ws.send_json(HELLO)
-        closed(ws, 4429)
-    assert [call[0] for call in server.calls] == ["auth"]
+    monkeypatch.setenv("MAX_DAILY_VOICE", "1")  # obsolete settings must not block a session
+    monkeypatch.setattr(store, "atomic", lambda *args: pytest.fail("unexpected budget write"))
+    server.roles = {"buyer", "supplier"}
+    for i in range(18):
+        with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+            ws.send_json((HELLO, TALK, SUPPLY)[i % 3])
+            assert ws.receive_json()["type"] == "ready"
+            config = server.config.realtime_input_config
+            detection = config.automatic_activity_detection
+            assert detection.start_of_speech_sensitivity == types.StartSensitivity.START_SENSITIVITY_LOW
+            assert detection.end_of_speech_sensitivity == types.EndSensitivity.END_SENSITIVITY_LOW
+            assert detection.silence_duration_ms > 856
+            assert detection.prefix_padding_ms >= 120
+            assert config.activity_handling == types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS
+    assert server.calls.count(("connect", "test-model")) == 18
 
 
 def test_unconfigured(server, monkeypatch):
@@ -173,7 +178,7 @@ def test_live_turns_interrupt_and_stop(server):
         ws.send_json(HELLO)
         assert ws.receive_json() == {"type": "ready", "seconds": live.SESSION_SECONDS}
         assert server.calls == [
-            ("auth", "work-1", "test-token"), ("budget", "work-1", "voice"),
+            ("auth", "work-1", "test-token"),
             ("client", {"vertexai": True, "project": "test-project", "location": "test-location"}),
             ("connect", "test-model"),
         ]
@@ -289,7 +294,6 @@ def test_conversation_replies_to_the_call_and_streams_public_results(server, mon
     assert result.id == "a" and result.name == "lookup_catalogue"
     assert result.response == {"summary": "One supplier"}
     assert server.calls.count(("auth", "work-1", "test-token")) >= 2
-    assert server.calls.count(("budget", "work-1", "voice")) == 1
 
 
 @pytest.mark.parametrize("frame", [
@@ -335,7 +339,7 @@ def test_side_is_checked_before_charging(server, hello, roles):
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(hello)
         closed(ws, 4403)
-    assert not any(call[0] in ("budget", "connect") for call in server.calls)
+    assert not any(call[0] == "connect" for call in server.calls)
 
 
 @pytest.mark.parametrize("hello,name", [

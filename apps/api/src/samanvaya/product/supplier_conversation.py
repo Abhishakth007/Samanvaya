@@ -51,8 +51,9 @@ Collect supplier name, product name, available quantity, unit, price per unit, c
 lead time in days. Clarify price per unit if given a total or a different pricing unit.
 Use major currency units. General is the form default. Never infer profile from the product.
 Profile and expiry are optional. Resolve unambiguous relative expiry dates from today.
-After each call ask one brief question about an invalid or missing field. When complete,
-read back the listing, invite corrections and ask them to review the form. Explain that
+After each turn ask one brief question about an invalid or missing field. When first complete,
+read back the listing once, invite corrections and ask them to review the form. For later
+corrections, acknowledge only the changed fields unless asked for a full summary. Explain that
 only they can publish after review. Never claim anything has been saved or published."""
 
 

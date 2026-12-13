@@ -174,6 +174,26 @@ describe('Live conversation', () => {
     expect(audio.resume).not.toHaveBeenCalled();
   });
 
+  it('filters the outgoing stream and drops pending speech immediately on mute', async () => {
+    const {connect, socket, port, getUserMedia} = setup();
+    const session = await connect('voice', 'supplier');
+    expect(getUserMedia).toHaveBeenCalledWith({audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false,
+    }});
+    function send(peak: number) {
+      const pcm = Int16Array.from({length: 640}, (_, i) => peak * Math.sin(i / 8));
+      port.onmessage({data: pcm.buffer});
+      return new Int16Array(socket.send.mock.calls.at(-1)![0]).some(Boolean);
+    }
+    expect([send(80), send(80), send(80)]).toEqual([false, false, false]);
+    expect([send(1500), send(1500), send(1500)]).toEqual([false, true, true]);
+    session.mute(true);
+    expect(send(1500)).toBe(false);
+    session.mute(false);
+    expect([send(0), send(0)]).toEqual([false, false]);
+    session.cancel();
+  });
+
   it('queues audio continuously, cuts it on interruption and drains captions only on stop', async () => {
     const {connect, socket, track, start, stop, callbacks, port} = setup();
     const session = await connect();

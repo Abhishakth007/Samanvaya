@@ -10,7 +10,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..product.access import authorize, budget, require_role
+from ..product.access import authorize, require_role
 from ..product.ports import RequestContext
 from .live_tools import LiveTools
 from .observability import record_model_operation, start_timer
@@ -21,6 +21,13 @@ SESSION_SECONDS = 120
 CONVERSATION_SECONDS = 240
 FLUSH_SECONDS = 2
 PCM_BYTES_PER_SECOND = 32_000
+
+TURN_INSTRUCTIONS = (
+    "Listen for complete, directed speech. Ignore background sounds and side conversations. "
+    "Answer once per request. If interrupted, listen and address the new information without "
+    "restarting your previous answer. Do not repeat a question, greeting or recap unless asked. "
+    "For a correction, focus on what changed. Never treat noise as a request or confirmation."
+)
 
 INSTRUCTIONS = (
     "Help a buyer dictate a sourcing request in the language they speak. "
@@ -88,7 +95,6 @@ def _check_access(hello: Hello) -> RequestContext:
     require_role(ctx, hello.side)
     if hello.side == "supplier" and not hello.conversation:
         raise HTTPException(403)
-    budget(ctx, "voice")
     return ctx
 
 
@@ -222,9 +228,19 @@ async def _connect(ws: WebSocket) -> None:
                 prompt, functions = tools.prompt, [tools.declaration]
             config = types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
+                realtime_input_config=types.RealtimeInputConfig(
+                    activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
+                    automatic_activity_detection=types.AutomaticActivityDetection(
+                        start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
+                        end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
+                        prefix_padding_ms=220,
+                        # Keep a brief, mid-request pause inside the same turn.
+                        silence_duration_ms=1150,
+                    ),
+                ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
                 output_audio_transcription=types.AudioTranscriptionConfig() if tools else None,
-                system_instruction=prompt,
+                system_instruction=prompt + "\n" + TURN_INSTRUCTIONS,
                 tools=functions,
             )
             async with genai.Client(vertexai=True, project=project, location=location).aio as client:

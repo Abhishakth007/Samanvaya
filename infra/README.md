@@ -12,7 +12,7 @@ Use the variable names in apps/api/.env.example. Configure the Identity Platform
 
 Configure TEXT_MODEL and MODEL_LOCATION for extraction and product wording. Set LIVE_MODEL, LIVE_LOCATION and ALLOWED_ORIGINS for voice. List the exact browser origins, separated by commas. Model processing location is independent of Firestore location. Cloud Build updates the base variables and preserves these separately configured service settings. SAMANVAYA_LOCAL must remain off outside isolated development.
 
-The daily usage controls are shared by the project and reset at UTC midnight. The defaults permit 100 sourcing runs, 30 extractions, 15 voice sessions and 1,000 counted writes. A session runs for at most two minutes. An operation can issue multiple database requests. These thresholds do not cap total billing. The application currently reads at most 200 records per collection listing. Add pagination before deploying to larger catalogues.
+The daily usage controls are shared by the project and reset at UTC midnight. The defaults permit 100 sourcing runs, 30 extractions and 1,000 counted writes. There is no daily limit on opening Gemini Live sessions. A conversation runs for up to four minutes and legacy dictation for up to two. A search started during a conversation counts as a sourcing run. These thresholds do not cap total billing. Monitor Live usage separately.
 
 ## Configuration and prerequisites
 

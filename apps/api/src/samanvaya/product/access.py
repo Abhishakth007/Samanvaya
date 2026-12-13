@@ -82,7 +82,7 @@ def budget(ctx, kind):
     if local_mode():
         return
     # Project-wide counters prevent new workspaces from multiplying paid limits.
-    maximum = {"text":100, "voice":15, "extract":30, "write":1000}[kind]
+    maximum = {"text":100, "extract":30, "write":1000}[kind]
     maximum = int(os.getenv(f"MAX_DAILY_{kind.upper()}", str(maximum)))
     today = datetime.now(timezone.utc).date().isoformat()
     def consume(tx):

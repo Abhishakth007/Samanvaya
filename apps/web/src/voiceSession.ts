@@ -1,4 +1,5 @@
 import { token } from './api';
+import { MicrophoneGate } from './microphoneGate';
 import type { ConversationEvent, SupplierDraftEvent } from './Voice';
 
 const listingFields = ['supplier_name', 'product_name', 'quantity', 'unit', 'price',
@@ -59,6 +60,8 @@ class Playback {
   private next = 0;
   constructor(private audio: AudioContext, private speaking: (active: boolean) => void) {}
 
+  get active() { return this.sources.size > 0; }
+
   play(bytes: ArrayBuffer) {
     if (!bytes.byteLength || bytes.byteLength % 2) return;
     const pcm = new DataView(bytes);
@@ -93,7 +96,7 @@ const errors: Record<number, string> = {
   4401: 'Sign in again to use live voice.',
   4403: 'You don’t have access to this conversation in this workspace.',
   4408: 'The voice session timed out.',
-  4429: 'Voice limit reached. Try again later.',
+  4429: 'This session reached its input or tool limit. Start a new conversation.',
 };
 
 // Each connection owns its tracks, callbacks and timers, including late permission grants.
@@ -102,6 +105,8 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
   let playback: Playback | undefined;
   let stream: MediaStream | undefined;
   let mic: AudioWorkletNode | undefined;
+  const gate = new MicrophoneGate();
+  let micMuted = false;
   let socket: WebSocket | undefined;
   let recognition: Recognition | undefined;
   let listening = false;
@@ -111,6 +116,7 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
   let timer = window.setTimeout(() => finish('Connection timed out. Please retry.'), 25000);
 
   function releaseAudio() {
+    gate.reset();
     stream?.getTracks().forEach(track => track.stop());
     stream = undefined;
     mic?.port.close();
@@ -170,6 +176,8 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
   }
 
   function mute(muted: boolean) {
+    micMuted = muted;
+    gate.reset();
     stream?.getAudioTracks().forEach(track => { track.enabled = !muted; });
   }
 
@@ -186,7 +194,7 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
     mic.port.onmessage = frame => {
       if (disposed || finishing || ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 32000) return finish('Connection is too slow for live voice.');
-      ws.send(frame.data);
+      ws.send(micMuted ? new ArrayBuffer(1280) : gate.process(frame.data, !!playback?.active));
     };
     // The processor writes only to its message port. Its audio output is silent.
     context.createMediaStreamSource(input).connect(mic).connect(context.destination);
@@ -219,7 +227,7 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
       await context.audioWorklet.addModule('/api/v1/live/microphone.js');
       if (disposed) return;
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
       });
       if (disposed) return releaseAudio();
       const track = stream.getAudioTracks()[0];

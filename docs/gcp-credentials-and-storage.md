@@ -304,7 +304,6 @@ The current backend recognizes these values:
 | `ALLOWED_ORIGINS` | Hosted WebSocket voice | No; exact comma-separated origins |
 | `MAX_DAILY_TEXT` | Text usage control | No |
 | `MAX_DAILY_EXTRACT` | Extraction usage control | No |
-| `MAX_DAILY_VOICE` | Voice usage control | No |
 | `MAX_DAILY_WRITE` | Product write control | No |
 | `SAMANVAYA_LOCAL` | Isolated local preview only | No; must be off in cloud |
 

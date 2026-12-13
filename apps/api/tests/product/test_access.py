@@ -52,8 +52,8 @@ def test_cloud_rejects_local_shortcut(client,monkeypatch):
 
 def test_global_daily_budget_stops_before_paid_call(client, monkeypatch):
     monkeypatch.setattr(access,"local_mode",lambda:False)
-    monkeypatch.setenv("MAX_DAILY_VOICE","1")
-    access.budget(None,"voice")
+    monkeypatch.setenv("MAX_DAILY_TEXT","1")
+    access.budget(None,"text")
     with pytest.raises(access.HTTPException) as error:
-        access.budget(None,"voice")
+        access.budget(None,"text")
     assert error.value.status_code==429

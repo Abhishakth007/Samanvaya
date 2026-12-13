@@ -123,7 +123,7 @@ Pair `tool.started` and `tool.completed` by `run_id` and `payload.call_id`. Both
 
 ## Voice connection
 
-The browser opens `/ws/v1/live` with `{wid, token, conversation: true, side: "buyer" | "supplier"}`. The side defaults to buyer. Omitting conversation retains buyer dictation. The server checks the origin, Firebase token, membership, selected role and shared budget before opening Gemini Live. Each tool invocation rechecks membership. Tokens stay out of URLs.
+The browser opens `/ws/v1/live` with `{wid, token, conversation: true, side: "buyer" | "supplier"}`. The side defaults to buyer. Omitting conversation retains buyer dictation. The server checks the origin, Firebase token, membership and selected role before opening Gemini Live. Each tool invocation rechecks membership. Tokens stay out of URLs. There is no daily session counter. Sourcing runs and writes still consume their respective budgets.
 
 After `ready`, send 16 kHz mono PCM16 LE or `{type: "message", text}` (up to 1,000 characters). The server streams 24 kHz audio, `transcript` and `assistant` deltas with a final flag, `tool` started/completed events and recoverable `notice` messages. Stop playback on `interrupted`. Send plain `stop` to end. Conversational sessions allow up to 240 seconds, 30 typed messages and 12 tool calls.
 
