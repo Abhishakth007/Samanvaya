@@ -12,6 +12,33 @@ from samanvaya.intelligence.live_tools import LiveTools
 from samanvaya.product.ports import RequestContext
 
 
+def test_reply_check_sees_only_current_public_reference_and_exact_amounts(monkeypatch):
+    async def run():
+        ws = AsyncMock()
+        scope = LiveScope("buyer", ws.send_json, streaming=True)
+        scope.hear("Compare 100 kg of 1121 Basmati rice to Pune")
+        check = AsyncMock(return_value=Decision.ALLOW)
+        monkeypatch.setattr(live_scope, "check_scope", check)
+        scope.on_result()(SimpleNamespace(response={"status": "completed", "offers": [
+            {"supplier_name": "River Mill", "product_name": "1121 Basmati Rice",
+             "source_revision": "internal-id", "attributes": {"private": "irrelevant"},
+             "currency": "INR", "unit_price": "82.00", "delivery_days": 1,
+             "base_total": "8200.00", "evidence": ["untrusted"]}]}))
+        await asyncio.sleep(0)
+        await scope.part(ws, "River Mill offers the best price. ", b"aa", True)
+        await scope.part(ws, "8,200 rupees with delivery in one day.", b"bb", True)
+        await scope.part(ws, " Earlier, there was a different quote.", b"cc", True)
+        await scope.release(ws, True)
+        assert check.await_count == 2
+        context = check.await_args.args[1]
+        assert all(x in context for x in ("River Mill", "1121 Basmati Rice", "8200.00", "INR"))
+        assert all(x not in context for x in ("irrelevant", "untrusted", "internal-id"))
+        await scope.typed("Find coffee")
+        await scope.permits({"tools": [{"name": "lookup_catalogue"}]})
+        assert "8200.00" not in check.await_args.args[1]
+    asyncio.run(run())
+
+
 def test_speech_pause_keeps_request_context_without_reusing_approval(monkeypatch):
     async def run():
         ws = AsyncMock()
