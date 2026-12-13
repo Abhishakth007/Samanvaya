@@ -1,0 +1,313 @@
+"""Local conversation tools with real manager runs and synthetic supplier data."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi import HTTPException
+
+from samanvaya.product import sourcing
+from samanvaya.product.conversation import Conversation
+from samanvaya.product.ports import RequestContext
+from samanvaya.product.store import store
+
+
+BUYER = RequestContext("buyer", "desk", frozenset({"buyer", "supplier"}),
+                       frozenset({"mine"}), frozenset({"former"}))
+RICE = "Basmati Rice"
+
+
+def day(offset):
+    return (datetime.now(UTC).date() + timedelta(days=offset)).isoformat()
+
+
+def rice(key="rice", workspace="desk", **changes):
+    row = {
+        "offer_id": key, "product_name": RICE, "supplier_id": "mill",
+        "supplier_name": "River Mill", "unit": "KG", "quantity": "100",
+        "profile_id": "general", "profile_version": 1, "attributes": {},
+        "currency": "INR", "price_minor": 10000, "lead_days": 7,
+        "published_at": datetime.now(UTC).isoformat(), "source_revision": "rice-v1",
+        "observed_at": None, "expires_at": None, "evidence_ids": [],
+        "evidence_revisions": {}, **changes,
+    }
+    store.put(workspace, "offers", key, row)
+    return row
+
+
+def request(**changes):
+    return {"product": RICE, "quantity": "25", "deadline": day(10), "destination": "Pune", **changes}
+
+
+@pytest.mark.parametrize("unit", ["kilograms", "Kilogram", "kg", "KG"])
+def test_spoken_stock_unit_matches_listing(desk, unit):
+    call, _ = desk
+    rice()
+    result = call(**request(unit=unit))
+    assert result["offers"][0]["base_total"] == "2500.00"
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    monkeypatch.setenv("SAMANVAYA_LOCAL", "1")
+    for name in ("K_SERVICE", "GOOGLE_CLOUD_PROJECT", "TEXT_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    store.reset()
+    events = []
+
+    async def emit(event):
+        if event["type"] == "search_started":
+            assert store.get("desk", "runs", event["run_id"])["status"] == "planned"
+        events.append(event)
+
+    conversation = Conversation(BUYER, emit)
+
+    def call(name="search_offers", **args):
+        return asyncio.run(conversation.call(name, args))
+
+    yield call, events
+    store.reset()
+
+
+def test_rice_lookup_partial_search_followup_and_review(desk):
+    call, events = desk
+    rice()
+    result = call("lookup_catalogue", product="basmati rice")
+    assert result["status"] == "catalogue"
+    assert result["offers"][0]["unit_price"] == "100.00"
+    assert "base_total" not in result["offers"][0]
+    assert events[-1]["type"] == "catalogue"
+    assert events[-1]["offers"] == [{
+        "supplier_name": "River Mill", "product_name": RICE, "unit": "KG",
+        "quantity": "100", "price_minor": 10000, "currency": "INR",
+        "lead_days": 7, "profile_id": "general", "evidence_count": 0,
+        "source_revision": "rice-v1",
+    }]
+    assert "stock" in result["summary"].lower()
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    partial = call(quantity="12.5", budget="1250.00")
+    assert partial["status"] == "needs_input"
+    assert set(partial["missing"]) == {"destination", "deadline"}
+    assert partial["offers"][0]["base_total"] == "1250.00"
+    assert [e["type"] for e in events] == ["catalogue", "catalogue"]
+    assert not store.list("desk", "requests")
+
+    result = call(destination="Pune", deadline=day(10))
+    started, completed = events[-2:]
+    assert [started["type"], completed["type"]] == ["search_started", "search_result"]
+    req = started["requirement"]
+    assert req == completed["requirement"]
+    assert (req["unit"], req["profile_id"], req["currency"]) == ("KG", "general", "INR")
+    assert (req["quantity"], req["budget_minor"]) == ("12.5", 125000)
+    rid = started["run_id"]
+    assert completed["proposal"] == asyncio.run(sourcing.execute(rid, sourcing.Input(), BUYER))
+    assert {"manager", "supplier", "evidence", "alternatives"} <= {
+        event["agent"] for event in store.list("desk", f"runs/{rid}/events")
+    }
+    assert result["status"] == "completed"
+    assert result["offers"][0]["base_total"] == "1250.00"
+    assert "1250.00" in completed["summary"]
+    assert {"tax", "freight", "delivery to destination", "stock observation time"} <= set(
+        result["unresolved_fields"]
+    )
+    for number in (0, -1, True, "1", 2):
+        assert call("review_offer", offer_number=number)["status"] == "invalid_offer"
+    assert events[-1] == completed
+    assert call("review_offer", offer_number=1)["status"] == "review_requested"
+    assert events[-1] == {"type": "review_offer", "run_id": rid, "offer_id": "rice"}
+    assert not store.list("desk", "approvals") and not store.list("desk", "drafts")
+
+
+def test_followups_keep_buyer_constraints_and_replace_candidates(desk):
+    call, events = desk
+    rice()
+    rice("cheaper", price_minor=9999)
+    first = call(**request(budget="2500"))
+    assert first["offers"][0]["base_total"] == "2499.75"
+    original = events[-1]["requirement"]
+    call("review_offer", offer_number=2)
+    assert events[-1]["offer_id"] == "rice"
+    for args, reason in [
+        ({"quantity": "101"}, "partially"),
+        ({"quantity": "26"}, "budget"),
+        ({"quantity": "10", "deadline": day(2)}, "deadline"),
+        ({"deadline": day(12), "required_evidence": ["Quality"]}, "evidence"),
+    ]:
+        result = call(**args)
+        assert result["offers"] == [] and reason in result["summary"]
+        assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert call(required_evidence=[])["match_count"] == 2
+    assert events[-1]["requirement"]["request_id"] != original["request_id"]
+    assert sourcing.current_request(original["request_id"], BUYER) == original
+
+
+def test_quantity_first_previews_stock_then_rechecks_inferred_units_and_currency(desk):
+    call, events = desk
+    rice()
+    partial = call(product=RICE, quantity="50", budget="5000")
+    assert partial["status"] == "needs_input"
+    assert set(partial["missing"]) == {"deadline", "destination"}
+    assert "INR 5000.00" in events[-1]["summary"]
+    assert not store.list("desk", "runs")
+    rice(source_revision="new", unit="bag", currency="USD")
+    changed = call(deadline=day(10), destination="Pune")
+    assert set(changed["missing"]) == {"unit", "currency"}
+    assert "base_total" not in changed["offers"][0]
+    assert not store.list("desk", "runs")
+    assert call(unit="bag", currency="USD")["status"] == "completed"
+
+
+def test_preliminary_stock_shortfall_and_new_product_clear_previous_review(desk):
+    call, events = desk
+    rice()
+    partial = call(product=RICE, quantity="101")
+    assert partial["offers"][0]["sufficient_stock"] is False
+    assert "less than" in events[-1]["summary"]
+    assert call(**request())["status"] == "completed"
+    rice("cable", product_name="Cable", unit="m", price_minor=50)
+    preview = call("lookup_catalogue", product="Cable")
+    assert "quantity" in preview["missing"]
+    assert "Rice" not in json.dumps(preview)
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+
+
+def test_catalogue_fences_and_freshness(desk):
+    call, events = desk
+    rice()
+    for index, patch in enumerate([
+        {"workspace": "elsewhere"}, {"workspace_id": "elsewhere"}, {"status": "draft"},
+        {"product_name": "Rice flour"}, {"product_name": "Non-Basmati rice"},
+        {"source_revision": ""}, {"published_at": day(2)}, {"observed_at": day(1)},
+        {"expires_at": day(-1)}, {"expires_at": "bad"}, {"quantity": "0"},
+        {"profile_version": 2},
+    ]):
+        rice(str(index), supplier_name="Hidden", profile_id="food", **patch)
+    result = call("lookup_catalogue", product=RICE)
+    assert result["match_count"] == 1 and "Hidden" not in json.dumps([events, result])
+    rice(expires_at=day(-1))
+    result = call(quantity="12")
+    assert not result["offers"]
+    assert {"unit", "profile", "currency"} <= set(result["missing"])
+    assert not store.list("desk", "requests")
+
+
+def test_own_supply_cannot_infer_terms_appear_in_results_or_be_reviewed(desk):
+    call, events = desk
+    rice("own", supplier_id="mine", supplier_name="My own shop", price_minor=10, unit="bag")
+    rice("former", supplier_id="former", profile_id="food")
+    rice("publisher", published_by=BUYER.uid)
+    rice("drafter", drafted_by=BUYER.uid)
+    preview = call("lookup_catalogue", product=RICE)
+    assert preview["offers"] == []
+    assert {"unit", "currency", "profile"} <= set(preview["missing"])
+    rice()
+    rice("cheapest", supplier_id="mine", supplier_name="My own shop", price_minor=1)
+    assert call(quantity="100")["match_count"] == 1
+    result = call(destination="Pune", deadline=day(10))
+    assert result["match_count"] == 1
+    assert events[-1]["requirement"]["unit"] == "KG"
+    assert events[-1]["proposal"]["candidate_offer_ids"] == ["rice"]
+    assert "My own shop" not in json.dumps([events, result])
+    call("review_offer", offer_number=1)
+    assert events[-1]["offer_id"] == "rice"
+
+
+def test_inference_considers_all_matches_even_beyond_model_limit(desk):
+    call, events = desk
+    for i in range(18):
+        rice(f"rice{i}")
+    rice("other", profile_id="food", currency="USD", unit="bag")
+    result = call(**request())
+    assert set(result["missing"]) == {"profile", "currency", "unit"}
+    assert result["match_count"] == 19 and len(result["offers"]) <= 5
+    assert all("base_total" not in row for row in result["offers"])
+    assert not store.list("desk", "runs")
+    result = call(profile="General", unit="kg")
+    assert result["match_count"] == 18
+    assert len(events[-1]["proposal"]["offers"]) == 18
+    assert len(result["offers"]) <= 5
+
+
+def test_explicit_fields_narrow_previews_and_complete_requests_use_manager_only(desk, monkeypatch):
+    call, events = desk
+    rice("bags", profile_id="food", unit="bag", currency="USD", supplier_name="Bag seller")
+    rice()
+    partial = call(product=RICE, quantity="100", unit="kg")
+    assert partial["match_count"] == 1
+    assert partial["offers"][0]["base_total"] == "10000.00"
+    assert "Bag seller" not in json.dumps([partial, events])
+    monkeypatch.setattr("samanvaya.product.supplier.catalogue", lambda ctx: pytest.fail("extra scan"))
+    result = call(destination="Pune", deadline=day(10), profile="general", currency="inr")
+    assert result["offers"][0]["base_total"] == "10000.00"
+    assert events[-1]["proposal"]["candidate_offer_ids"] == ["rice"]
+
+
+@pytest.mark.parametrize("currency,price,quantity,budget,total", [
+    ("INR", 123, "0.125", "0.16", "0.15375"),
+    ("JPY", 100, "2", "200", "200"),
+    ("KWD", 1250, "2", "2.500", "2.500"),
+    ("INR", 9007199254740991, "0.999999999999999999999999999999",
+     "90071992547409.91", "90071992547409.90999999999999990992800745259009"),
+])
+def test_exact_amounts(desk, currency, price, quantity, budget, total):
+    call, events = desk
+    rice(currency=currency, price_minor=price)
+    result = call(**request(quantity=quantity, budget=budget))
+    assert result["offers"][0]["base_total"] == total
+    assert total in events[-1]["summary"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("budget", "0.001"), ("budget", "1e3"), ("budget", "90071992547409.92"),
+    ("quantity", "0"), ("quantity", "1e3"), ("deadline", day(-1)),
+    ("deadline", "next week"), ("profile", "invented"), ("currency", "rupees"),
+    ("required_evidence", [""]),
+])
+def test_invalid_inputs_never_start_a_run(desk, field, value):
+    call, events = desk
+    rice()
+    result = call(**request(**{field: value}))
+    assert field in result["invalid"]
+    assert not store.list("desk", "requests") and events[-1]["type"] == "catalogue"
+
+
+def test_only_covered_reviewed_linked_evidence_is_disclosed(desk):
+    call, events = desk
+    rice(evidence_ids=["doc"], evidence_revisions={"doc": "v1"})
+    doc = {
+        "supplier_id": "mill", "file_id": "doc", "source_revision": "v1",
+        "name": "private-name.pdf", "status": "published", "scope": "product",
+        "reference": RICE, "published_at": datetime.now(UTC).isoformat(),
+        "fields": {"document_type": "Quality", "issuer": "Test Lab", "notes": "private-notes",
+                   "certificate type": "ISO 9001"},
+    }
+    store.put("desk", "files", "doc", doc)
+    store.put("desk", "files", "other", {**doc, "file_id": "other", "fields": {"issuer": "private"}})
+    for result in [call("lookup_catalogue", product=RICE), call(**request(required_evidence=["Quality"]))]:
+        assert "private" not in json.dumps(result)
+        facts = result["offers"][0]["evidence"][0]
+        assert facts["fields"] == {"document_type": "Quality", "issuer": "Test Lab"}
+        assert facts["additional_labels"] == ["iso 9001"]
+        assert facts["source_revision"] == "v1"
+        assert "authenticity" in result["summary"].lower()
+    for patch in [
+        {"source_revision": "v2"}, {"supplier_id": "other"}, {"workspace_id": "other"},
+        {"reference": "Tea"}, {"status": "uploaded"}, {"expires_at": day(-1)},
+    ]:
+        store.put("desk", "files", "doc", {**doc, **patch})
+        result = call("lookup_catalogue", product=RICE)
+        assert "Test Lab" not in json.dumps(result)
+        assert events[-1]["offers"][0]["evidence_count"] == 0
+
+
+def test_buyer_only_and_no_model_control_of_context(desk):
+    call, events = desk
+    rice()
+    supplier = RequestContext("mill", "desk", frozenset({"supplier"}), frozenset({"mill"}))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(Conversation(supplier, events.append).call("lookup_catalogue", {"product": RICE}))
+    assert exc.value.status_code == 403
+    with pytest.raises(ValueError):
+        call(**request(workspace_id="elsewhere"))
+    assert not events and not store.list("desk", "requests")

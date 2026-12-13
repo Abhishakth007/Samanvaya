@@ -1,6 +1,8 @@
 .sv-voice {
-  margin-top: 6px;
-  font: 400 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font: 400 14px/1.45 "Segoe UI", system-ui, sans-serif;
   color: #526460;
 }
 
@@ -8,33 +10,73 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: 8px;
 }
+.sv-voice .sv-header { justify-content: space-between; }
+.sv-voice .sv-workspace { display: block; margin-top: 3px; font-size: 13px; overflow-wrap: anywhere; }
+.sv-voice.sv-listing {
+  gap: 9px;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid #c6d7d2;
+  border-radius: 12px;
+  background: #f7fbf9;
+}
+.sv-voice.sv-listing .sv-line[data-speaker="assistant"] { background: white; }
+.sv-voice.sv-listing .sv-log { max-height: clamp(150px, 26vh, 250px); }
+.sv-voice.sv-listing .sv-voice-use { color: white; border-color: #006958; background: #006958; }
+.sv-voice.sv-listing .sv-voice-use:enabled:hover { color: white; background: #005445; }
+.sv-voice.sv-listing .sv-composer textarea:focus-visible { outline: none; }
+.sv-voice.sv-listing .sv-voice-stop:enabled:hover { color: #973829; background: #fff6f5; border-color: currentColor; }
+.sv-voice .sv-voice-row > span { flex: 1 1 165px; font-size: 13px; }
+.sv-voice .sv-status, .sv-voice .sv-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sv-voice .sv-listening {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px;
+  border-radius: 50%;
+  background: #008268;
+  box-shadow: 0 0 0 4px #e0f5ed;
+}
+.sv-voice .sv-tool {
+  font-size: 13px;
+  font-weight: 600;
+  color: #006958;
+}
+.sv-voice .sv-tool::before { content: "✓"; }
+.sv-voice .sv-tool[data-state="started"]::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid #c6ddd7;
+  border-top-color: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sv-voice .sv-tool[data-state="started"]::before { animation: sv-turn .9s linear infinite; }
+}
+@keyframes sv-turn { to { transform: rotate(1turn); } }
 
-.sv-voice .sv-voice-row + .sv-voice-row { margin-top: 6px; }
-.sv-voice .sv-voice-row > span { flex: 1 1 165px; }
-.sv-voice .sv-voice-row:has(> span:empty:only-child) { display: none; }
-
-.sv-voice .sv-voice-row button {
+.sv-voice button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 6px 11px;
-  width: auto;
+  min-height: 38px;
+  padding: 7px 13px;
   font: inherit;
   font-weight: 600;
   color: #006958;
   background: white;
   border: 1px solid #c6d7d2;
-  border-radius: 8px;
-  cursor: pointer;
+  border-radius: 9px;
 }
-
-.sv-voice .sv-voice-row button:enabled:hover { border-color: currentColor; }
-.sv-voice .sv-voice-row button:disabled { cursor: default; opacity: .65; }
-.sv-voice .sv-voice-row .sv-voice-stop { color: #973829; border-color: #e3bcb6; }
+.sv-voice button:enabled:hover { border-color: currentColor; }
+.sv-voice .sv-voice-stop { color: #973829; border-color: #e3bcb6; }
 .sv-voice .sv-voice-stop::before {
   content: "";
   width: 9px;
@@ -42,15 +84,68 @@
   background: currentColor;
   border-radius: 2px;
 }
-.sv-voice .sv-voice-row .sv-voice-use { background: #006958; border-color: #006958; color: white; }
-.sv-voice .sv-voice-row .sv-voice-use:enabled:hover { background: #005445; }
-.sv-voice :is(button, textarea):focus-visible { outline: 2px solid #006958; outline-offset: 3px; }
+.sv-voice .sv-voice-use { background: #006958; border-color: #006958; color: white; }
+.sv-voice .sv-voice-use:enabled:hover { background: #005445; }
+.sv-voice .sv-clear { justify-self: start; border: 0; padding: 0; font-size: 13px; min-height: 24px; }
+.sv-voice .sv-clear:enabled:hover { text-decoration: underline; }
 
+.sv-voice .sv-log {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  max-height: clamp(165px, 32vh, 350px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 6px 4px 0;
+}
+.sv-voice .sv-line {
+  justify-self: end;
+  max-width: 90%;
+  border-radius: 14px 14px 3px 14px;
+  padding: 9px 13px 11px;
+  color: #182b29;
+  background: #e4f3ec;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.sv-voice .sv-line strong { font-size: 12px; color: #006958; display: block; margin-bottom: 2px; }
+.sv-voice .sv-line[data-speaker="assistant"] {
+  justify-self: start;
+  border-radius: 14px 14px 14px 3px;
+  background: #f2f5f4;
+}
+.sv-voice .sv-line[data-speaker="assistant"] strong { color: #465e59; }
+
+.sv-voice .sv-composer {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  background: white;
+  border: 1px solid #a6bab5;
+  border-radius: 12px;
+  padding: 9px;
+}
+.sv-voice .sv-composer:focus-within { border-color: #006958; box-shadow: 0 0 0 3px #00695820; }
+.sv-voice .sv-composer textarea {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 48px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  font-size: 16px;
+  color: #182b29;
+  padding: 1px 3px;
+}
+.sv-voice .sv-composer span { font-size: 12px; padding-bottom: 10px; }
+.sv-voice [role="alert"] { color: #973829; }
+.sv-voice fieldset { margin: 0; padding: 0; border: none; min-inline-size: 0; }
 .sv-voice .sv-voice-review {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  margin-top: 8px;
   background: #f6f7f5;
   border: 1px solid #dce3e0;
   border-radius: 10px;
@@ -62,21 +157,18 @@
   gap: 12px;
 }
 .sv-voice .sv-original { white-space: pre-wrap; max-height: 9em; overflow: auto; }
-.sv-voice .sv-voice-review [role="alert"] { color: #973829; }
 .sv-voice .sv-voice-review label { display: grid; gap: 6px; font-weight: 600; color: #182b29; }
-.sv-voice .sv-voice-review textarea {
-  box-sizing: border-box;
+.sv-voice .sv-voice-review :is(textarea, input) {
   display: block;
   width: 100%;
-  min-width: 0;
   padding: 10px;
-  resize: vertical;
   background: white;
   color: #182b29;
-  border: 1px solid #c6d7d2;
+  border: 1px solid #a6bab5;
   border-radius: 7px;
   font: 400 16px/1.4 "Segoe UI", system-ui, sans-serif;
 }
+.sv-voice .sv-voice-review textarea { resize: vertical; }
 @media (pointer: coarse) {
-  .sv-voice .sv-voice-row button { min-height: 44px; }
+  .sv-voice button { min-height: 44px; }
 }

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from samanvaya.intelligence import service
 from samanvaya.main import create_app
-from samanvaya.product import sourcing, supplier
+from samanvaya.product import access, sourcing, supplier
 from samanvaya.product.evidence_policy import (
     checked_evidence_labels, evidence_label, evidence_labels,
 )
@@ -181,6 +181,9 @@ def test_unchanged_evidence_can_expire_during_approval(monkeypatch, tmp_path, re
                      lead_days=1, evidence_ids=[fid])
         oid = draft["offer_id"]
         post(f"/catalogue/{oid}/publish", draft_id=draft["draft_id"], expected_revision=None)
+        buyer = {"uid": "separatebuyer", "role": "buyer"}
+        assert client.put(base + "/members", json=buyer).status_code == 200
+        client.app.dependency_overrides[access.principal] = lambda: buyer
         req = post("/requests", profile_id="general", profile_version=1,
                    product_query="Steel wire", quantity="10", unit="kg", currency="INR",
                    budget_minor=None, deadline="2030-04-13", destination="Pune",

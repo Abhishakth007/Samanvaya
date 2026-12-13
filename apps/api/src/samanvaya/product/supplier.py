@@ -21,7 +21,7 @@ from pydantic import (
 from pypdf import PdfReader
 
 from ..intelligence.service import AgentServiceImpl
-from .access import budget, context, require_role
+from .access import budget, context, own_supply, require_role
 from .evidence_policy import checked_evidence_labels
 from .ports import DocumentContent, RequestContext
 from .store import store
@@ -212,13 +212,16 @@ def _evidence_snapshot(read, offer: dict) -> dict:
 
 
 @router.get("/catalogue", response_model=list[PublishedOffer], response_model_exclude_unset=True)
-def catalogue(ctx: RequestContext = Depends(context)):
+def catalogue(ctx: RequestContext = Depends(context), sourcing: bool = False):
     _reader(ctx)
+    if sourcing:
+        require_role(ctx, "buyer")
     return [
         offer for offer in store.list(ctx.workspace_id, "offers")
         if offer.get("published_at") and offer.get("source_revision")
         and offer.get("status", "published") == "published"
         and _visible(ctx, offer, published=True)
+        and (not sourcing or not own_supply(ctx, offer))
     ]
 
 
@@ -292,7 +295,8 @@ def publish_offer(offer_id: RecordId, body: PublishOffer, ctx: RequestContext = 
         tx.put(f"offers/{offer_id}/revisions", revision, {
             **result, "published_by": ctx.uid, "draft_id": body.draft_id,
         })
-        tx.put("offers", offer_id, result)
+        # Internal provenance is excluded by PublishedOffer and the buyer projection.
+        tx.put("offers", offer_id, {**result, "published_by": ctx.uid, "drafted_by": draft["created_by"]})
         _remember(tx, key, fingerprint, revision=revision)
         return result
 

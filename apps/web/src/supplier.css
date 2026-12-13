@@ -53,6 +53,8 @@
 .sp .sp-top, .sp .sp-heading, .sp .sp-line { justify-content: space-between; }
 .sp .sp-top { gap: 18px; margin: 8px 0 24px; }
 .sp .sp-top p { margin-top: 5px; }
+.sp .sp-top .sp-actions:has(#sp-entry) { flex: 0 1 330px; justify-content: flex-end; gap: 7px 10px; }
+.sp #sp-entry { width: 100%; text-align: right; margin: 0; }
 .sp .sp-supplier { display: flex; align-items: center; gap: 10px; color: var(--muted); margin-top: 8px; }
 .sp .sp-tabs { gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
 .sp .sp-tabs button {
@@ -103,6 +105,23 @@
 .sp .sp-heading { padding: 12px 14px 12px var(--pad); flex-wrap: nowrap; border-bottom: 1px solid var(--line); }
 .sp .sp-heading h2:focus { outline: none; }
 .sp .sp-scroll { overflow: auto; overscroll-behavior: contain; }
+.sp .sp-assistant { padding: var(--pad) var(--pad) 0; }
+.sp .sp-fill { padding: 14px 2px 0; font-size: .85rem; color: var(--teal); }
+.sp .sp-fill p { margin-top: 6px; font-size: .84rem; }
+.sp .sp-listing .sp-review-state { flex: 1 1 120px; font-weight: 400; }
+@media (min-width: 900px) {
+  .sp dialog:has(.sp-listing) { width: min(1100px, 96vw); }
+  .sp .sp-listing { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+  .sp .sp-assistant {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    padding-bottom: var(--pad);
+    max-height: calc(92dvh - 70px);
+    overflow-y: auto;
+  }
+  .sp .sp-listing > form { border-left: 1px solid var(--line); }
+}
 .sp .sp-agent {
   --mint: #62e5c4;
   --lilac: #d1c1ff;
@@ -194,6 +213,8 @@
 @media (max-width: 640px) {
   .sp .sp-top { margin-bottom: 20px; }
   .sp .sp-top .sp-actions { width: 100%; }
+  .sp .sp-top .sp-actions:has(#sp-entry) { flex-grow: 1; }
+  .sp #sp-entry { text-align: left; }
   .sp .sp-top button { flex: 1 1 auto; padding-inline: 9px; }
   .sp .sp-tools, .sp tr { padding: 14px; }
   .sp .sp-search { flex-basis: 100%; max-width: none; }

@@ -1,11 +1,8 @@
-"""Buyer dictation. First frame {wid, token}, then mono PCM16 LE or text 'stop'.
-
-Binary frames are 16 kHz from the browser and 24 kHz from Gemini. Only the
-buyer's input transcription goes to the editor. There are no action tools.
-"""
+"""Buyer and supplier conversations. PCM16 LE in at 16 kHz, out at 24 kHz."""
 import asyncio
 import os
 from contextlib import suppress
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.responses import Response
@@ -14,11 +11,14 @@ from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..product.access import authorize, budget, require_role
+from ..product.ports import RequestContext
+from .live_tools import LiveTools
 from .observability import record_model_operation, start_timer
 
 router = APIRouter()
 AUTH_SECONDS = 5
 SESSION_SECONDS = 120
+CONVERSATION_SECONDS = 240
 FLUSH_SECONDS = 2
 PCM_BYTES_PER_SECOND = 32_000
 
@@ -73,21 +73,33 @@ class Hello(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     wid: str = Field(min_length=1, max_length=240)
     token: str = Field(min_length=1, max_length=8192)
+    conversation: bool = Field(default=False, strict=True)
+    side: Literal["buyer", "supplier"] = "buyer"
 
 
-def _check_access(hello: Hello) -> None:
+class Message(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    type: Literal["message"]
+    text: str = Field(min_length=1, max_length=1000)
+
+
+def _check_access(hello: Hello) -> RequestContext:
     ctx = authorize(hello.wid, hello.token)
-    require_role(ctx, "buyer")
+    require_role(ctx, hello.side)
+    if hello.side == "supplier" and not hello.conversation:
+        raise HTTPException(403)
     budget(ctx, "voice")
+    return ctx
 
 
-async def _microphone(ws: WebSocket, session: genai.live.AsyncSession) -> None:
+async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, conversation=False) -> None:
     # Accommodate network jitter without allowing faster-than-real-time uploads.
     clock = asyncio.get_running_loop().time
     credit = PCM_BYTES_PER_SECOND
     last = clock()
+    messages = 0
     while True:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(90 if conversation else 10):
             frame = await ws.receive()
         if frame["type"] == "websocket.disconnect":
             raise WebSocketDisconnect()
@@ -96,6 +108,18 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession) -> None:
             # Input transcription arrives independently of turn completion.
             await asyncio.sleep(FLUSH_SECONDS)
             return
+
+        if conversation and frame.get("text") is not None:
+            raw = frame["text"]
+            messages += 1
+            if messages > 30 or len(raw) > 6500:
+                raise WebSocketException(4429)
+            try:
+                message = Message.model_validate_json(raw)
+            except ValidationError:
+                raise WebSocketException(1008) from None
+            await session.send_realtime_input(text=message.text)
+            continue
 
         data = frame.get("bytes")
         if not data or len(data) % 2 or not 640 <= len(data) <= 3200:
@@ -111,12 +135,16 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession) -> None:
         ))
 
 
-async def _responses(ws: WebSocket, session: genai.live.AsyncSession) -> None:
+async def _responses(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None = None) -> None:
     # Each SDK receive() iterator ends at the end of a single turn.
     while True:
         received = False
         async for message in session.receive():
             received = True
+            if tools and message.tool_call_cancellation:
+                tools.cancel(message.tool_call_cancellation.ids or [])
+            if tools and message.tool_call and message.tool_call.function_calls:
+                tools.enqueue(message.tool_call.function_calls)
             content = message.server_content
             if not content:
                 continue
@@ -127,6 +155,13 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession) -> None:
                 await ws.send_json({
                     "type": "transcript", "text": speech.text or "", "final": bool(speech.finished),
                 })
+            if tools and not content.interrupted:
+                output = content.output_transcription
+                if output or content.turn_complete:
+                    await ws.send_json({
+                        "type": "assistant", "text": (output.text or "") if output else "",
+                        "final": bool(content.turn_complete),
+                    })
             if content.interrupted or not content.model_turn:
                 continue
             for part in content.model_turn.parts or []:
@@ -138,8 +173,11 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession) -> None:
             raise WebSocketException(1013)
 
 
-async def _relay(ws: WebSocket, session: genai.live.AsyncSession) -> None:
-    tasks = [asyncio.create_task(fn(ws, session)) for fn in (_microphone, _responses)]
+async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None = None) -> None:
+    tasks = [asyncio.create_task(_microphone(ws, session, tools is not None)),
+             asyncio.create_task(_responses(ws, session, tools))]
+    if tools:
+        tasks.append(asyncio.create_task(tools.run(session)))
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -172,18 +210,32 @@ async def _connect(ws: WebSocket) -> None:
     started = None
     try:
         async with asyncio.timeout(20) as deadline:
-            await asyncio.to_thread(_check_access, hello)
+            ctx = await asyncio.to_thread(_check_access, hello)
             started = start_timer()
+            tools = None
+            seconds = SESSION_SECONDS
+            prompt, functions = INSTRUCTIONS, None
+            if hello.conversation:
+                seconds = CONVERSATION_SECONDS
+                tools = LiveTools(ctx, lambda: authorize(hello.wid, hello.token), ws.send_json,
+                                  side=hello.side)
+                prompt, functions = tools.prompt, [tools.declaration]
             config = types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
                 input_audio_transcription=types.AudioTranscriptionConfig(),
-                system_instruction=INSTRUCTIONS,
+                output_audio_transcription=types.AudioTranscriptionConfig() if tools else None,
+                system_instruction=prompt,
+                tools=functions,
             )
             async with genai.Client(vertexai=True, project=project, location=location).aio as client:
                 async with client.live.connect(model=model, config=config) as session:
-                    deadline.reschedule(asyncio.get_running_loop().time() + SESSION_SECONDS)
-                    await ws.send_json({"type": "ready", "seconds": SESSION_SECONDS})
-                    await _relay(ws, session)
+                    deadline.reschedule(asyncio.get_running_loop().time() + seconds)
+                    await ws.send_json({"type": "ready", "seconds": seconds})
+                    await _relay(ws, session, tools)
+    except WebSocketDisconnect:
+        if started is not None:
+            record_model_operation("live", started)
+        raise
     except BaseException as exc:
         if started is not None:
             record_model_operation("live", started, error=exc)

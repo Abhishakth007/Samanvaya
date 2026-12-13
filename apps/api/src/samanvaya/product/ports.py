@@ -12,6 +12,8 @@ class RequestContext:
     workspace_id: str
     roles: frozenset[str]
     supplier_ids: frozenset[str]
+    # A previous supplier assignment excludes self-dealing without granting access.
+    excluded_supplier_ids: frozenset[str] = frozenset()
 
 
 class Requirement(TypedDict):

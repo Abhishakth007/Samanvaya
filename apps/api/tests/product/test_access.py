@@ -31,6 +31,18 @@ def test_owner_can_assign_and_revoke_without_cross_workspace_access(client):
     assert client.get("/api/v1/me?workspace=local").status_code==403
 
 
+def test_supplier_role_change_does_not_turn_own_supply_into_a_match(client):
+    url = "/api/v1/workspaces/local/members"
+    person = {"uid": "supplier1", "role": "supplier"}
+    assert client.put(url, json={**person, "supplier_id": "demo"}).status_code == 422
+    assert client.put(url, json={**person, "supplier_id": "mill"}).status_code == 200
+    for role in ("remove", "buyer"):
+        assert client.put(url, json={**person, "role": role}).status_code == 200
+    ctx = access.member_context("local", "supplier1")
+    assert ctx.excluded_supplier_ids == {"mill"} and not ctx.supplier_ids
+    assert "excluded_supplier_ids" not in client.get(url).json()[0]
+
+
 def test_cloud_rejects_local_shortcut(client,monkeypatch):
     monkeypatch.setenv("K_SERVICE","cloud")
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT",raising=False)

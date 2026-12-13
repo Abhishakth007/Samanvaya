@@ -55,7 +55,14 @@
   gap: clamp(18px, 2vw, 28px);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
 }
-.buyer-desk .by-main, .buyer-desk .by-results { display: grid; gap: 18px; }
+.buyer-desk :is(.by-main, .by-detail, .by-results, .by-chat, .by-preview) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.buyer-desk .by-detail:empty, .buyer-desk .by-progress { display: none; }
+.buyer-desk .by-chat { gap: 12px; }
+.buyer-desk .by-manual { justify-self: start; }
 .buyer-desk .by-panel {
   border: 1px solid var(--by-line);
   background: white;
@@ -104,6 +111,21 @@
 .buyer-desk .by-money input:last-child { flex: 0 0 57px; border-radius: 0 9px 9px 0; border-left: none; background: #f6f7f5; padding: 8px; text-align: center; }
 .buyer-desk .by-actions { border-top: 1px solid var(--by-line); padding-top: 20px; color: var(--by-sub); font-size: 13px; }
 .buyer-desk .by-team { overflow: hidden; padding: 0; position: sticky; top: 16px; }
+.buyer-desk .by-picker { padding: 0; }
+.buyer-desk .by-preview { gap: 10px; }
+.buyer-desk .by-preview > .by-row { align-items: baseline; }
+.buyer-desk .by-preview > .by-row span, .buyer-desk .by-number {
+  justify-self: start;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--by-accent);
+  background: var(--by-soft);
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.buyer-desk .by-match { border-top: 1px solid var(--by-line); padding: 14px 0 4px; }
+.buyer-desk .by-match .by-terms { margin: 6px 0; }
+.buyer-desk .by-match small { display: block; }
 .buyer-desk .by-metrics { font-size:12px;color:var(--by-sub); }
 .buyer-desk :is(.by-catalogue, .by-activity) { padding: 22px var(--by-pad); }
 .buyer-desk .by-catalogue .by-row span { font-size: 13px; color: var(--by-sub); }
@@ -215,9 +237,38 @@
 }
 @media (max-width: 960px) {
   .buyer-desk .by-layout { grid-template-columns: minmax(0, 1fr); }
-  .buyer-desk .by-team { position: static; }
+  .buyer-desk .by-main { display: contents; }
+  .buyer-desk .by-team { position: static; order: 2; scroll-margin-top: 88px; }
+  .buyer-desk .by-detail { order: 3; scroll-margin-top: 88px; }
+  .buyer-desk .by-detail:has(.by-form, .by-preview) { order: 1; }
+  .buyer-desk .by-progress {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    background: #e5f4ee;
+    border: 1px solid #bfdad0;
+    border-radius: 12px;
+    padding: 7px 12px;
+    color: var(--by-sub);
+    font-size: 13px;
+  }
+  .buyer-desk .by-progress :is(strong, span) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .buyer-desk .by-progress a {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: 44px;
+    color: var(--by-accent);
+    text-decoration: none;
+    font-weight: 600;
+    gap: 4px;
+  }
+  .buyer-desk .by-progress svg { transform: rotate(90deg); }
   .buyer-desk .by-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .buyer-desk .by-running .by-team { grid-row: 1; }
   .buyer-desk .by-heading { margin-bottom: 16px; }
 }
 @media (max-width: 680px) {

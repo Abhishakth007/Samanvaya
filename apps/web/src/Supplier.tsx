@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, download, type Session } from './api';
 import BotMotion, { useReducedMotion } from './BotMotion';
+import { SupplierVoice, type SupplierDraftEvent } from './Voice';
+import { applyListing, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
 import {
   columns, digest, evidenceChanged, label, localTime, message, money, parseCsv, productInput, profiles, retryIdentity,
   stamp, startEdit, stockText, submitWrite, toFields,
@@ -138,11 +140,18 @@ function Dialog({ title, children, close, busy, error, stage }: {
   </dialog>;
 }
 
-function ProductForm({ value, change, files, stock, submit, cancel }: {
-  value: Edit; change: (edit: Edit) => void; files: Evidence[]; stock: boolean;
+function ProductForm({ value, change: set, files, stock, submit, cancel, assistant }: {
+  value: Edit; change: (patch: Partial<Edit>) => void; files: Evidence[]; stock: boolean;
   submit: () => void; cancel: () => void;
+  assistant?: {
+    session: Session; supplierId: string; listing: Listing; busy: boolean;
+    onDraft: (event: SupplierDraftEvent) => void;
+  };
 }) {
-  const set = (patch: Partial<Edit>) => change({ ...value, ...patch });
+  const [active, setActive] = useState(false);
+  const snapshot = assistant?.listing.snapshot;
+  const gaps = listingGaps(value);
+  const manual = Object.keys(assistant?.listing.manual ?? {}) as ListingField[];
   const keys = profiles[value.profile_id];
   const custom = value.rows.filter(row => !keys.includes(row.key) || row.custom);
   const standard = value.rows.filter(row => keys.includes(row.key) && !row.custom);
@@ -150,7 +159,24 @@ function ProductForm({ value, change, files, stock, submit, cancel }: {
   const unavailable = value.evidence_ids.filter(id => !published.some(file => file.file_id === id));
   const { quantity, unit, evidence_ids } = value;
 
-  return <form onSubmit={e => { e.preventDefault(); submit(); }}>
+  return <div className={assistant ? 'sp-listing' : undefined}>
+    {assistant && <aside className="sp-assistant">
+      <SupplierVoice session={assistant.session} onDraft={assistant.onDraft}
+        onActive={setActive} disabled={assistant.busy} />
+      <div className="sp-fill" role="status">
+        <strong>Supplier ID · {assistant.supplierId}</strong>
+        {snapshot && <>
+          {(!manual.length || !snapshot.missing.length) && <p>{snapshot.summary}</p>}
+          {!gaps.length ? <p>All required fields filled</p> : !!manual.length &&
+            <p>Still needed · {gaps.map(key => listingLabels[key]).join(', ')}</p>}
+          {snapshot.fields.expires_on && !assistant.listing.manual.expires_at &&
+            <p>Expiry uses the end of the day in your local time.</p>}
+        </>}
+        {!!manual.length && <p>Keeping your edits · {manual.map(key => listingLabels[key]).join(', ')}</p>}
+      </div>
+    </aside>}
+    <form onSubmit={e => { e.preventDefault(); submit(); }}
+      onKeyDown={e => { if (assistant && e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
     <div className="sp-body">
       {stock ? <div><h3>{value.product_name}</h3><p>{value.supplier_name} · {value.currency} {value.price} per {unit}</p></div> :
         <div className="sp-grid">
@@ -172,7 +198,7 @@ function ProductForm({ value, change, files, stock, submit, cancel }: {
             onChange={e => set({ price: e.target.value })} /></label>
           <label>Currency<input required maxLength={3} value={value.currency}
             onChange={e => set({ currency: e.target.value.toUpperCase() })} /></label>
-          <label>Lead time (days)<input inputMode="numeric" placeholder="Unknown" value={value.lead_days}
+          <label>Lead time (days)<input inputMode="numeric" required={!!snapshot} placeholder={snapshot ? 'Days' : 'Unknown'} value={value.lead_days}
             onChange={e => set({ lead_days: e.target.value })} /></label>
         </>}
       </div>
@@ -218,9 +244,12 @@ function ProductForm({ value, change, files, stock, submit, cancel }: {
         </div>
       </>}
     </div>
-    <div className="sp-footer"><button type="button" onClick={cancel}>Cancel</button>
+    <div className="sp-footer">
+      {active && <span className="sp-review-state">Review ends the conversation.</span>}
+      <button type="button" onClick={cancel}>Cancel</button>
       <button className="sp-primary">Review draft</button></div>
-  </form>;
+    </form>
+  </div>;
 }
 
 function Details({ fields }: { fields: Fields }) {
@@ -363,7 +392,7 @@ function ImportList({ rows, load, open }: {
   </div>;
 }
 
-type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportRow[]; row?: number };
+type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportRow[]; row?: number; listing?: Listing };
 type Panel =
   | { kind: 'import'; rows: ImportRow[] }
   | ({ kind: 'edit' } & Editing)
@@ -579,12 +608,30 @@ function Catalogue({ session, supplierId, select }: {
   }
 
 
+  function changeProduct(patch: Partial<Edit>) {
+    setPanel(current => current?.kind === 'edit' ? {
+      ...current, value: { ...current.value, ...patch },
+      listing: current.listing && manualChanges(current.listing, patch),
+    } : current);
+  }
+
+  function fillProduct(event: SupplierDraftEvent) {
+    setPanel(current => {
+      if (current?.kind !== 'edit' || !current.listing) return current;
+      return {
+        ...current, value: applyListing(current.value, current.listing.manual, event),
+        listing: { ...current.listing, snapshot: event },
+      };
+    });
+  }
+
   function renderPanel(current: Panel): [string, ReactNode, DocumentStage?] {
     const standby = session.extraction ? 'idle' : 'off';
     switch (current.kind) {
       case 'edit':
         return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
-          <ProductForm value={current.value} change={value => setPanel({ ...current, value })}
+          <ProductForm value={current.value} change={changeProduct}
+            assistant={current.listing && { session, supplierId, listing: current.listing, busy: !!busy, onDraft: fillProduct }}
             stock={!!current.stock} files={files} submit={() => saveDraft(current)} cancel={close} />];
       case 'review':
         return ['Review offer', <ReviewProduct {...current} files={files} publish={() => publish(current)}
@@ -628,12 +675,15 @@ function Catalogue({ session, supplierId, select }: {
   const total = documents ? files.length : offers.length;
   const visible = documents ? visibleFiles.length : visibleOffers.length;
   const [title, content, stage] = panel ? renderPanel(panel) : ['', null];
-  const add = () => open(documents ? { kind: 'upload' } : { kind: 'edit', value: startEdit(name) });
+  const add = () => open(documents ? { kind: 'upload' } : {
+    kind: 'edit', value: startEdit(name), listing: session.voice ? { manual: {} } : undefined,
+  });
   const action = documents ? 'Upload evidence' : 'Add product';
   const ready = !loading && !loadError;
   return <div className="sp">
     <div className="sp-top">
       <div><h1>Supplier catalogue</h1>
+        <p>Workspace · {session.workspace_name || session.workspace_id}</p>
         {session.supplier_ids.length > 1 ? <label className="sp-supplier">Supplier
           <select value={supplierId} onChange={e => select(e.target.value)}>
             {session.supplier_ids.map(id => <option key={id} value={id}>{id}</option>)}
@@ -641,8 +691,10 @@ function Catalogue({ session, supplierId, select }: {
       </div>
       <div className="sp-actions">
         {!documents && <button disabled={!ready} onClick={() => open({ kind: 'import', rows: [] })}><Icon name="upload" />Import CSV</button>}
-        <button className="sp-primary" disabled={!ready} onClick={add}>
+        <button className="sp-primary" disabled={!ready} onClick={add}
+          aria-describedby={!documents && session.voice ? 'sp-entry' : undefined}>
           <Icon name={documents ? 'upload' : 'add'} />{action}</button>
+        {!documents && session.voice && <small id="sp-entry">Add a product by voice, text or form.</small>}
       </div>
     </div>
     <div className="sp-tabs" role="group" aria-label="Catalogue views">

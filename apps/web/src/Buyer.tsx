@@ -1,13 +1,15 @@
 import { minorUnits } from './money';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, download, events, type Session } from './api';
-import Voice from './Voice';
+import Voice, { type CatalogueMatch, type ConversationEvent } from './Voice';
+import type { SpeechDraft } from './buyerSpeech';
+import { activityUpdate, conversationUpdate, interruptSearch, matchesRequest, type DeskSearch } from './deskSearch';
 import { amount, budgetInput, evidenceProblem, recoverEdit, type Brief, type Requirement } from './buyerRequest';
 import './buyer.css';
 import SwarmStage from './SwarmStage';
 import { title, type ActivityEvent } from './swarm';
 
-type Offer = {
+export type Offer = {
   offer_id: string;
   supplier_id: string;
   supplier_name: string;
@@ -27,7 +29,7 @@ type Offer = {
   evidence_ids: string[];
   evidence_revisions?: Record<string, string>;
 };
-type Proposal = {
+export type Proposal = {
   request_id: string;
   requirement_version: number;
   run_id: string;
@@ -94,9 +96,12 @@ function Notice({ children }: { children: ReactNode }) {
   return <div role="alert" className="by-notice">{children}</div>;
 }
 
-function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conflict, keepEdits }: {
-  session: Session; previous?: Requirement; saving: boolean; onSubmit: (brief: Brief) => void;
-  onCancel?: () => void; seed?: Offer; conflict: boolean; keepEdits: () => void;
+type FormSeed = Pick<Offer, 'product_name' | 'unit' | 'currency' | 'profile_id'>
+  | { draft: SpeechDraft; original: string };
+
+function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, keepEdits, onUnit }: {
+  previous?: Requirement; saving: boolean; onSubmit: (brief: Brief) => void;
+  onCancel: () => void; seed?: FormSeed; conflict?: boolean; keepEdits: () => void; onUnit: (unit: string) => void;
 }) {
   const [query, setQuery] = useState(previous?.product_query ?? '');
   const [quantity, setQuantity] = useState(previous?.quantity ?? '');
@@ -111,8 +116,18 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conf
   const [clearedBudget, setClearedBudget] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => onUnit(unit), [unit, onUnit]);
   useEffect(() => {
-    if (seed) {
+    if (!seed) return;
+    if ('draft' in seed) {
+      const { draft, original } = seed;
+      setTranscript(original);
+      setQuery(draft.product);
+      if (draft.quantity.trim()) setQuantity(draft.quantity.trim());
+      if (draft.unit.trim()) setUnit(draft.unit.trim());
+      if (draft.destination.trim()) setDestination(draft.destination.trim());
+      if (draft.deadline) setDeadline(draft.deadline);
+    } else {
       setQuery(seed.product_name);
       setTranscript('');
       setUnit(seed.unit);
@@ -122,8 +137,9 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conf
         setClearedBudget(true);
       }
       setCurrency(seed.currency);
-      input.current?.focus();
     }
+    setError('');
+    input.current?.focus();
   }, [seed]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -161,7 +177,7 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conf
     <fieldset disabled={saving}>
       <div className="by-row">
         <h2>{previous ? 'Edit request' : 'New request'}</h2>
-        {onCancel && <button className="by-link" type="button" onClick={onCancel}>Cancel</button>}
+        <button className="by-link" type="button" onClick={onCancel}>Cancel</button>
       </div>
       <div className="by-query">
         <label htmlFor="by-query">What do you need?</label>
@@ -171,16 +187,6 @@ function RequestForm({ session, previous, saving, onSubmit, onCancel, seed, conf
         {transcript && <details className="by-transcript">
           <summary>Original transcript</summary><p>{transcript}</p>
         </details>}
-        {!saving && <Voice session={session} unit={unit} onApply={(draft, original) => {
-          setTranscript(original);
-          setQuery(draft.product);
-          if (draft.quantity.trim()) setQuantity(draft.quantity.trim());
-          if (draft.unit.trim()) setUnit(draft.unit.trim());
-          if (draft.destination.trim()) setDestination(draft.destination.trim());
-          if (draft.deadline) setDeadline(draft.deadline);
-          setError('');
-          input.current?.focus();
-        }} />}
       </div>
       <div className="by-grid">
         <label>Quantity<input required maxLength={32} inputMode="decimal" name="quantity" placeholder="e.g. 500"
@@ -241,8 +247,9 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
   useEffect(() => {
     let active = true;
     setError('');
-    api<Offer[]>(session, '/catalogue').then(rows => {
-      if (active) setOffers(rows.filter(o => !o.expires_at || Date.parse(o.expires_at) > Date.now()));
+    api<Offer[]>(session, '/catalogue?sourcing=true').then(rows => {
+      if (active) setOffers(rows.filter(o => !session.supplier_ids.includes(o.supplier_id) &&
+        (!o.expires_at || Date.parse(o.expires_at) > Date.now())));
     }).catch(e => { if (active) setError(problem(e)); });
     return () => { active = false; };
   }, [session, attempt]);
@@ -302,9 +309,9 @@ function followRun(session: Session, runId: string, version: number, signal: Abo
   void connect();
 }
 
-function Team({ log, running, complete, connection, replay, children }: {
+function Team({ log, running, complete, connection, replay }: {
   log: ActivityEvent[]; running: boolean; complete: boolean; connection: string;
-  replay: () => void; children?: ReactNode;
+  replay: () => void;
 }) {
   const list = useRef<HTMLOListElement>(null);
   const [step, setStep] = useState(-1);
@@ -318,9 +325,9 @@ function Team({ log, running, complete, connection, replay, children }: {
   }, [step]);
   const latest = log.at(-1);
   const calls = log.filter(e => e.type === 'tool.started').length;
-  return <aside className="by-panel by-team" aria-label="Sourcing team">
-    <SwarmStage key={log[0]?.run_id ?? 'standby'} events={children ? [] : log} complete={complete} running={running} onStep={setStep}/>
-    {children ?? <div className="by-activity" data-testid="activity">
+  return <aside className="by-panel by-team" id="by-team" aria-label="Sourcing team">
+    <SwarmStage events={log} complete={complete} running={running} onStep={setStep}/>
+    {(running || !!log.length || !!connection) && <div className="by-activity" data-testid="activity">
       <div className="by-row"><h3>Activity</h3>
         <span className="by-metrics">{calls} tool {calls === 1 ? 'call' : 'calls'} · {log.length} events</span>
       </div>
@@ -556,85 +563,109 @@ function Review({ session, approval, proposal, invalid, invalidate, close, creat
   </Modal>;
 }
 
+function CatalogueResults({ lookup, select }: {
+  lookup: NonNullable<DeskSearch['catalogue']>; select?: (match: CatalogueMatch) => void;
+}) {
+  return <section className="by-panel by-preview" data-testid="catalogue-matches">
+    <div className="by-row"><h2>{lookup.product}</h2><span>Catalogue preview</span></div>
+    <p>{lookup.summary || (lookup.offers.length ? 'Published supplier offers' : 'No matching products.')}</p>
+    {lookup.offers.map((o, index) => <div className="by-match" key={index}>
+      <div className="by-row by-supplier">
+        <div><strong>{o.supplier_name}</strong><p>{o.product_name}</p></div>
+        <strong>{amount(o.price_minor, o.currency)} / {o.unit}</strong>
+      </div>
+      <div className="by-terms">
+        <span>{quantityLabel(o)} available</span>
+        <span>{o.lead_days == null ? 'Lead time unknown' : o.lead_days + (o.lead_days === 1 ? ' day' : ' days') + ' lead time'}</span>
+        <span>{o.evidence_count ? o.evidence_count + ' attached' : 'No evidence'}</span>
+      </div>
+      <small>{o.profile_id} · Supplier revision {o.source_revision}</small>
+      {select && <button className="by-link" onClick={() => select(o)}>Use in request <Icon name="arrow" /></button>}
+    </div>)}
+    {!!lookup.offers.length && <p>Search with your quantity and delivery details to check availability and evidence.</p>}
+  </section>;
+}
+
 function Desk({ session }: { session: Session }) {
-  const [requirement, setRequirement] = useState<Requirement>();
-  const [editing, setEditing] = useState(true);
-  const [conflict, setConflict] = useState(false);
-  const [seed, setSeed] = useState<Offer>();
-  const [phase, setPhase] = useState<'idle' | 'saving' | 'running'>('idle');
-  const [log, setLog] = useState<ActivityEvent[]>([]);
+  const [desk, setDesk] = useState<DeskSearch>({ editing: !session.voice });
+  const { phase, requirement, run, proposal, editing, conflict, error, catalogue, review, invalid } = desk;
+  const [active, setActive] = useState(false);
+  const [unit, setUnit] = useState('piece');
+  const [seed, setSeed] = useState<FormSeed>();
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [connection, setConnection] = useState('');
-  const [run, setRun] = useState<string>();
-  const [proposal, setProposal] = useState<Proposal>();
+  const [reload, setReload] = useState(0);
   const [approval, setApproval] = useState<Approval>();
-  const [reviewing, setReviewing] = useState('');
-  const [invalid, setInvalid] = useState(false);
-  const [error, setError] = useState('');
   const [drafts, setDrafts] = useState(false);
   const [created, setCreated] = useState<Draft>();
   const [saved, setSaved] = useState<Record<string, Draft>>({});
-  const controller = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const plannedKey = useRef<string | null>(null);
   const summary = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const draftsButton = useRef<HTMLButtonElement>(null);
-  const running = phase === 'running';
-  const locked = phase !== 'idle' || !!reviewing;
-  const stale = invalid || log.some(e => e.type === 'source.changed' || e.type === 'approval.invalidated');
+  const running = phase === 'manual' || phase === 'voice';
+  const locked = !!phase || !!review;
+  const log = activity[0]?.run_id === run ? activity : [];
+  const latest = log.at(-1);
+  const version = requirement?.requirement_version;
 
   useLayoutEffect(() => {
-    if (approval || drafts || !opener.current) return;
+    if (review || drafts || !opener.current) return;
     const button = opener.current;
     opener.current = null;
     if (button.isConnected && !button.disabled) button.focus();
     else (summary.current ?? draftsButton.current)?.focus();
-  }, [approval, drafts]);
+  }, [review, drafts]);
 
   useEffect(() => {
     mounted.current = true;
-    return () => {
-      mounted.current = false;
-      controller.current?.abort();
-    };
+    return () => { mounted.current = false; };
   }, []);
-  useEffect(() => {
-    if (!editing) summary.current?.focus({ preventScroll: true });
-  }, [editing]);
-  useEffect(() => {
-    if (running && layout.current && layout.current.getBoundingClientRect().top < 0) {
-      layout.current.scrollIntoView({ block: 'start' });
-    }
-  }, [running]);
 
-  function watch(id: string, req: Requirement) {
-    controller.current?.abort();
-    const stream = new AbortController();
-    controller.current = stream;
+  useEffect(() => {
+    if (phase === 'manual') {
+      summary.current?.focus({ preventScroll: true });
+      if (layout.current && layout.current.getBoundingClientRect().top < 0) {
+        layout.current.scrollIntoView({ block: 'start' });
+      }
+    }
+  }, [phase]);
+
+  // A voice run is already executing on the server. Only attach the public
+  // activity stream here. Reconnects and late messages must never re-execute it.
+  useEffect(() => {
     setConnection('');
-    followRun(session, id, req.requirement_version, stream.signal, next => {
-      // Keep already-visible rows while replay catches up after a conflict.
-      setLog(previous => previous[0]?.run_id === id && previous.length >= next.length ? previous : next);
+    if (!run || !version) {
+      setActivity([]);
+      return;
+    }
+    const stream = new AbortController();
+    followRun(session, run, version, stream.signal, next => {
+      setActivity(previous => previous[0]?.run_id === run && previous.length >= next.length ? previous : next);
+      setDesk(current => activityUpdate(current, next[next.length - 1]));
     }, setConnection);
-  }
+    return () => stream.abort();
+  }, [session, run, version, reload]);
+
+  const onEvent = useCallback((event: ConversationEvent) => {
+    if (event.type === 'search_started') {
+      plannedKey.current = null;
+      setSeed(undefined);
+      setSaved({});
+    }
+    setDesk(current => conversationUpdate(current, event, session.supplier_ids));
+  }, [session.supplier_ids]);
+  const onActive = useCallback((value: boolean) => {
+    setActive(value);
+    if (!value) setDesk(interruptSearch);
+  }, []);
 
   function invalidate() {
-    setInvalid(true);
-    // A closed stream ends at run.completed. A subsequent failed review can
-    // append a new event to the same run without executing another search.
-    if (mounted.current && run && requirement) watch(run, requirement);
-  }
-
-  function resetResults() {
-    controller.current?.abort();
-    setRun(undefined);
-    setLog([]);
-    setConnection('');
-    setProposal(undefined);
-    setInvalid(false);
-    setSaved({});
-    setError('');
+    setDesk(current => ({ ...current, invalid: true }));
+    // A conflict can append an event after the original stream closed.
+    setReload(value => value + 1);
   }
 
   async function update(previous: Requirement, brief: Brief) {
@@ -646,89 +677,96 @@ function Desk({ session }: { session: Session }) {
       const status = (error as { status?: number }).status;
       if (status && status !== 409 && status < 500) throw error;
       if (!mounted.current) return;
-      setInvalid(true);
+      setDesk(current => ({ ...current, invalid: true }));
       const result = await recoverEdit(previous, brief, () => api<Requirement>(session, path));
       if (result.state === 'unchanged') throw error;
       if (result.state === 'saved') return result.current;
-      resetResults();
       plannedKey.current = null;
-      setRequirement(result.current);
-      setConflict(true);
+      setDesk({ requirement: result.current, conflict: true, editing: true });
     }
   }
 
   async function search(brief?: Brief) {
-    if (locked) return;
+    if (locked || active) return;
     let req = requirement;
-    setError('');
     try {
       if (brief) {
-        setPhase('saving');
+        setDesk(current => ({ ...current, phase: 'saving', error: undefined }));
         req = requirement
           ? await update(requirement, brief)
           : await api<Requirement>(session, '/requests', brief);
         if (!req || !mounted.current) return;
-        setRequirement(req);
         plannedKey.current = null;
-        setEditing(false);
         setSeed(undefined);
       }
       if (!req) return;
-      resetResults();
-      setPhase('running');
+      setSaved({});
+      setDesk({ requirement: req, phase: 'manual' });
       plannedKey.current ??= crypto.randomUUID();
-      const { run_id } = await api<{ run_id: string; status: string }>(session, '/runs', {
+      const { run_id } = await api<{ run_id: string }>(session, '/runs', {
         request_id: req.request_id, requirement_version: req.requirement_version,
         idempotency_key: plannedKey.current,
       });
       if (!mounted.current) return;
       plannedKey.current = null;
-      setRun(run_id);
-      watch(run_id, req);
+      setDesk(current => ({ ...current, run: run_id }));
       const result = await api<Proposal>(session, '/runs/' + run_id + '/execute', {});
-      if (result.run_id !== run_id || result.request_id !== req.request_id ||
-          result.requirement_version !== req.requirement_version) {
-        return setInvalid(true);
+      if (!matchesRequest(req, run_id, result)) return invalidate();
+      if (result.offers.some(o => session.supplier_ids.includes(o.supplier_id))) {
+        throw Error('This search included your own listings. Please retry.');
       }
-      setProposal(result);
+      setDesk(current => ({ ...current, proposal: result }));
     } catch (e) {
       const status = (e as { status?: number }).status;
-      if (status === 409) setInvalid(true);
       const evidence = status === 422 && brief ? evidenceProblem(brief.required_evidence) : undefined;
-      setError(evidence ?? problem(e));
+      setDesk(current => ({ ...current, invalid: current.invalid || status === 409, error: evidence ?? problem(e) }));
     } finally {
-      setPhase('idle');
+      setDesk(current => ({ ...current, phase: undefined }));
     }
   }
 
-  async function review(offer: Offer, button: HTMLButtonElement) {
-    if (!proposal || stale || locked) return;
-    setReviewing(offer.offer_id);
-    setError('');
-    try {
-      const result = await api<Approval>(session, '/approvals', {
-        run_id: proposal.run_id, offer_id: offer.offer_id,
+  // Both the tool and the button queue a review. Disabling Voice releases
+  // capture first. The only call to /confirm remains in Review's click handler.
+  useEffect(() => {
+    if (!review || !proposal || active || approval) return;
+    if (invalid) {
+      setDesk(current => ({ ...current, review: undefined }));
+      return;
+    }
+    let cancelled = false;
+    api<Approval>(session, '/approvals', { run_id: proposal.run_id, offer_id: review.offer_id })
+      .then(result => {
+        if (cancelled) return;
+        if (result.requirement.request_id !== proposal.request_id ||
+            result.requirement.requirement_version !== proposal.requirement_version ||
+            result.offer.offer_id !== review.offer_id || result.offer.source_revision !== review.source_revision) {
+          return invalidate();
+        }
+        setApproval(result);
+      }).catch(e => {
+        if (cancelled) return;
+        if ((e as { status?: number }).status === 409) invalidate();
+        else setDesk(current => ({ ...current, review: undefined, error: problem(e) }));
       });
-      if (result.requirement.request_id !== proposal.request_id ||
-          result.requirement.requirement_version !== proposal.requirement_version ||
-          result.offer.offer_id !== offer.offer_id || result.offer.source_revision !== offer.source_revision) {
-        return setInvalid(true);
-      }
-      opener.current = button;
-      setApproval(result);
-    } catch (e) {
-      if ((e as { status?: number }).status === 409) invalidate();
-      else setError(problem(e));
-    } finally { setReviewing(''); }
+    return () => { cancelled = true; };
+  }, [review, proposal, active, approval, invalid, session]);
+
+  function closeReview() {
+    setDesk(current => ({ ...current, review: undefined }));
+    setApproval(undefined);
+  }
+
+  function edit(value?: FormSeed) {
+    setSeed(value);
+    setDesk(current => ({ ...current, editing: true, error: undefined }));
   }
 
   function startOver() {
-    resetResults();
-    setRequirement(undefined);
     plannedKey.current = null;
-    setEditing(true);
-    setConflict(false);
+    setDesk({ editing: !session.voice });
+    setUnit('piece');
     setSeed(undefined);
+    setSaved({});
   }
 
   function openDrafts(button: HTMLButtonElement) {
@@ -738,59 +776,94 @@ function Desk({ session }: { session: Session }) {
 
   return <div className="buyer-desk">
     <div className="by-row by-heading">
-      <h1>Sourcing desk</h1>
+      <div><h1>Sourcing desk</h1>
+        <p>{session.workspace_name} · {session.supplier_ids.length ? 'Your own listings are excluded.' : 'Published offers in this workspace'}</p>
+      </div>
       <div className="by-buttons">
-        {requirement && <button className="by-link" disabled={locked} onClick={startOver}><Icon name="plus" />New request</button>}
-        <button ref={draftsButton} className="by-secondary" data-testid="open-drafts" disabled={!!reviewing}
+        {(requirement || catalogue) && !active &&
+          <button className="by-link" disabled={locked} onClick={startOver}><Icon name="plus" />New request</button>}
+        <button ref={draftsButton} className="by-secondary" data-testid="open-drafts" disabled={!!review || active}
           onClick={e => openDrafts(e.currentTarget)}><Icon name="drafts" />Saved drafts</button>
       </div>
     </div>
-    <div ref={layout} className={'by-layout' + (!editing ? ' by-running' : '')}>
+    <div ref={layout} className="by-layout">
+      {(running || latest || proposal || error) && <div className="by-progress" data-testid="mobile-progress">
+        <div role="status">
+          <strong>{invalid ? 'Search outdated' : error ? 'Check your request' : proposal
+            ? proposal.offers.length + (proposal.offers.length === 1 ? ' offer' : ' offers')
+            : latest ? title(latest) : 'Preparing search…'}</strong>
+          <span>{error || latest?.payload.summary || requirement?.product_query}</span>
+        </div>
+        <a href={proposal || error || invalid ? '#by-results' : '#by-team'}>
+          {proposal || error || invalid ? 'View details' : 'View team'} <Icon name="arrow" />
+        </a>
+      </div>}
       <div className="by-main">
-        {editing ? <RequestForm key={requirement?.request_id ?? 'new'} session={session} previous={requirement}
-          seed={seed} saving={phase === 'saving'} onSubmit={search}
-          conflict={conflict} keepEdits={() => setConflict(false)}
-          onCancel={requirement ? () => { setEditing(false); setError(''); setSeed(undefined); setConflict(false); } : undefined} />
-        : requirement && <div className="by-panel by-summary" ref={summary} tabIndex={-1}>
-          <div className="by-row">
-            <h2>Request <small>v{requirement.requirement_version}</small></h2>
-            <button className="by-link" disabled={locked} onClick={() => { setEditing(true); setError(''); }}>
-              <Icon name="edit" />Edit request
-            </button>
-          </div>
-          <RequirementInfo value={requirement} />
-          {running ? <p role="status" className="by-searching">Checking published offers…</p>
-            : <button className="by-link" disabled={locked} onClick={() => search()}>
-              <Icon name="search" />{proposal || stale ? 'Search again' : 'Retry search'}</button>}
-        </div>}
-        {error && <Notice>{error}</Notice>}
-        {stale && !editing && !error && <Notice>These results are outdated. Search again before reviewing offers.</Notice>}
-        {!editing && proposal && <div className="by-results" data-testid="offers">
-          <h2>{proposal.offers.length ? 'Offers (' + proposal.offers.length + ')' : 'No matching offers'}</h2>
-          <p>{proposal.public_summary}</p>
-          {proposal.offers.length ? <Unresolved fields={proposal.unresolved_fields} />
-            : <p>Edit your request to try another specification, unit or deadline.
-              {!!requirement?.required_evidence.length && ' Check that each evidence value matches a reviewed field on a current, linked document.'}</p>}
-          {proposal.offers.map(o => <div className="by-panel by-offer" key={o.offer_id} data-testid="offer">
-            <OfferInfo session={session} offer={o} versions={proposal.source_versions} />
-            {saved[o.offer_id] ? <button className="by-link" onClick={e => openDrafts(e.currentTarget)}>
-              <Icon name="check" />Draft saved · View drafts</button>
-              : <button className="by-secondary" data-testid="review-offer" onClick={e => review(o, e.currentTarget)}
-                disabled={locked || stale || !proposal.candidate_offer_ids.includes(o.offer_id)}>
-                {reviewing === o.offer_id ? 'Preparing review…' : 'Review offer'}<Icon name="arrow" />
+        <div className="by-chat">
+          <Voice session={session} unit={editing ? unit : requirement?.unit ?? 'piece'}
+            onApply={(draft, original) => edit({ draft, original })} onEvent={onEvent} onActive={onActive}
+            disabled={!!review || drafts || phase === 'saving' || phase === 'manual'} />
+          {!editing && !requirement && !active &&
+            <button className="by-secondary by-manual" disabled={locked} onClick={() => edit()}>
+              <Icon name="edit" />Use request form
+            </button>}
+        </div>
+        <div className="by-detail" id="by-results">
+          {error && <Notice>{error}</Notice>}
+          {invalid && !editing && <Notice>These results are outdated. Search again before reviewing offers.</Notice>}
+          {catalogue && !editing && <CatalogueResults lookup={catalogue} select={!active && !locked ? edit : undefined} />}
+          {editing ? <>
+            {active && <p role="status">End the conversation to make changes in the form.</p>}
+            <RequestForm key={requirement?.request_id ?? 'new'} previous={requirement}
+              seed={seed} saving={phase === 'saving' || active} onSubmit={search} onUnit={setUnit}
+              conflict={conflict} keepEdits={() => setDesk(current => ({ ...current, conflict: false }))}
+              onCancel={() => {
+                setDesk(current => ({ ...current, editing: false, error: undefined, conflict: false }));
+                setSeed(undefined);
+              }} />
+            {!active && !locked && <div className="by-panel by-picker">
+              <Catalogue session={session} select={edit} />
+            </div>}
+          </> : requirement && <div className="by-panel by-summary" ref={summary} tabIndex={-1}>
+            <div className="by-row">
+              <h2>Request <small>v{requirement.requirement_version}</small></h2>
+              {!active && <button className="by-link" disabled={locked} onClick={() => edit()}>
+                <Icon name="edit" />Edit request
               </button>}
-          </div>)}
-        </div>}
+            </div>
+            <RequirementInfo value={requirement} />
+            {running ? <p role="status" className="by-searching">Checking published offers…</p>
+              : active ? <p>Ask for a change here, or end the conversation to edit the request manually.</p>
+              : <button className="by-link" disabled={locked} onClick={() => search()}>
+                <Icon name="search" />{proposal || invalid ? 'Search again' : 'Retry search'}</button>}
+          </div>}
+          {!editing && proposal && <div className="by-results" data-testid="offers">
+            <h2>{proposal.offers.length ? 'Offers (' + proposal.offers.length + ')' : 'No matching offers'}</h2>
+            <p>{desk.summary || proposal.public_summary}</p>
+            {proposal.offers.length ? <Unresolved fields={proposal.unresolved_fields} />
+              : <p>Try another specification, unit or deadline.
+                {!!requirement?.required_evidence.length && ' Check that each evidence value matches a reviewed field on a current, linked document.'}</p>}
+            {proposal.offers.map((o, index) => <div className="by-panel by-offer" key={o.offer_id} data-testid="offer">
+              <span className="by-number">Offer {index + 1}</span>
+              <OfferInfo session={session} offer={o} versions={proposal.source_versions} />
+              {saved[o.offer_id] ? <button className="by-link" disabled={active} onClick={e => openDrafts(e.currentTarget)}>
+                <Icon name="check" />Draft saved · View drafts</button>
+                : <button className="by-secondary" data-testid="review-offer" onClick={e => {
+                    opener.current = e.currentTarget;
+                    onEvent({ type: 'review_offer', run_id: proposal.run_id, offer_id: o.offer_id });
+                  }} disabled={locked || invalid || !proposal.candidate_offer_ids.includes(o.offer_id)}>
+                  {review?.offer_id === o.offer_id ? 'Preparing review…' : 'Review offer'}<Icon name="arrow" />
+                </button>}
+            </div>)}
+          </div>}
+        </div>
       </div>
-      <Team log={log} running={running} complete={!!proposal} connection={connection}
-        replay={() => { if (run && requirement) { watch(run, requirement); } }}>
-        {editing ? <Catalogue session={session} select={o => setSeed({ ...o })} /> : null}
-      </Team>
+      <Team log={log} running={running} complete={!!proposal} connection={connection} replay={() => setReload(n => n + 1)} />
     </div>
-    {approval && proposal && <Review session={session} approval={approval} proposal={proposal}
-      invalid={stale} invalidate={invalidate} close={() => setApproval(undefined)}
+    {approval && proposal && !active && <Review session={session} approval={approval} proposal={proposal}
+      invalid={!!invalid} invalidate={invalidate} close={closeReview}
       created={draft => {
-        setApproval(undefined);
+        closeReview();
         setSaved(prev => ({ ...prev, [draft.offer.offer_id]: draft }));
         setCreated(draft);
         setDrafts(true);

@@ -102,8 +102,55 @@ function Login({auth,ready}:{auth:Auth,ready:()=>void}){
 type Member={uid:string,roles:string[],supplier_ids:string[]}
 type Section='workspace'|'name'|'members'
 
+function CopyId({label,value,hint}:{label:string,value:string,hint:string}){
+  const input=useRef<HTMLInputElement>(null)
+  const [message,setMessage]=useState('')
+  useEffect(()=>{
+    if(!message)return
+    const timer=window.setTimeout(()=>setMessage(''),4000)
+    return ()=>window.clearTimeout(timer)
+  },[message])
+  async function copy(){
+    try{
+      await navigator.clipboard.writeText(value)
+      setMessage('Copied to clipboard.')
+    }catch{
+      input.current?.focus()
+      input.current?.select()
+      setMessage('ID selected. Use Copy on your device.')
+    }
+  }
+  return <div className="sam-id">
+    <label>{label}<input ref={input} readOnly onClick={e=>e.currentTarget.select()} value={value}/></label>
+    <button type="button" onClick={copy} aria-label={'Copy '+label[0].toLowerCase()+label.slice(1)}>
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <rect x="7" y="7" width="10" height="11" rx="2"/><path d="M13 5V4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2"/>
+      </svg>Copy
+    </button>
+    <p role="status">{message||hint}</p>
+  </div>
+}
+
+function WorkspaceGuide(){
+  return <section className="sam-guide" aria-labelledby="guide-title">
+    <h2 id="guide-title">Share a workspace</h2>
+    <p>Each account starts with a private workspace. Use separate sign-ins and choose one workspace to share.
+      Buyers get recommendations from other suppliers’ published offers in that workspace. Your own listings are excluded.</p>
+    <ol>
+      <li><strong>Share your user ID</strong>
+        The person joining opens Workspace and sends their user ID to the owner. Keep passwords private.</li>
+      <li><strong>Grant access</strong>
+        The owner enters that ID in Manage access. Suppliers add a <b>Buyer</b>.
+        Buyers add a <b>Supplier</b> and assign a unique supplier ID.</li>
+      <li><strong>Open the shared workspace</strong>
+        After saving, the owner sends back the workspace ID. The member pastes it into Switch workspace and selects Open workspace.</li>
+    </ol>
+  </section>
+}
+
 function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
   const admin=s.roles.includes('admin')
+  const local=s.workspace_id==='local'
   const [members,setMembers]=useState<Member[]|null>([])
   const [name,setName]=useState(s.workspace_name)
   const [role,setRole]=useState('buyer')
@@ -174,27 +221,35 @@ function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
     },'Workspace renamed.')
   }
   function assign(uid:string,role:string,supplier_id=''){
+    if(role==='supplier'){
+      if(!supplier_id)throw Error('Enter a unique supplier ID for this supplier.')
+      if(supplier_id==='primary'||(local&&supplier_id==='demo')){
+        throw Error('That ID is reserved for the owner. Choose a different supplier ID.')
+      }
+      if(members?.some(m=>m.uid!==uid&&m.supplier_ids.includes(supplier_id))){
+        throw Error('That supplier ID is already assigned. Choose a unique ID for this supplier.')
+      }
+    }
     return saveAndRefresh(async()=>{
       await api(s,'/members',{uid,role,supplier_id},'PUT')
-    },refreshMembers,role==='remove'?'Member removed.':'Access updated.')
+    },refreshMembers,role==='remove'?'Member removed.':'Access updated. Send the current workspace ID to the member so they can open it.')
   }
 
   return <div className="sam-account"><h1>Workspace settings</h1>
-    <p>{s.email} · {s.roles.join(' / ')}</p>
-    <div className="sam-grid"><section className="sam-form"><h2>Account</h2>
-    <label>Your user ID<input readOnly onClick={e=>e.currentTarget.select()} value={s.uid}/></label>
-    <label>Current workspace ID<input readOnly onClick={e=>e.currentTarget.select()} value={s.workspace_id}/></label>
-    <p>To join a team, share your user ID with its owner. Once added, enter their workspace ID below.</p>
+    <p className="sam-identity"><strong>{s.workspace_name}</strong> · {s.email} · {s.roles.join(' / ')}</p>
+    <WorkspaceGuide/>
+    <div className="sam-grid"><section className="sam-form"><h2>Account IDs</h2>
+    <CopyId label="Your user ID" value={s.uid} hint="Share this ID with the owner when joining a workspace."/>
+    <CopyId label="Current workspace ID" value={s.workspace_id}
+      hint={admin?'Send this ID to members after granting access.':'Use this ID to reopen this workspace.'}/>
+    <h2 className="sam-divider">Switch workspace</h2>
+    <p>Paste the ID the owner sent you. Open Buyer to search or Supplier to publish in that workspace.</p>
     <form onSubmit={e=>{e.preventDefault();void open(String(new FormData(e.currentTarget).get('wid')))}}>
-    <label>Workspace ID<input required name="wid"/></label><button disabled={saving}>Open workspace</button></form>
+    <label>Workspace ID<input required name="wid" autoComplete="off" spellCheck={false}/></label><button disabled={saving}>Open workspace</button></form>
     {switching&&<p role="status">Opening workspace…</p>}
     {feedback('workspace')}
     <button type="button" disabled={saving} className="sam-link" onClick={()=>void open()}>Return to my workspace</button></section>
     {admin&&<section className="sam-form"><h2>Manage access</h2>
-    <form onSubmit={e=>{e.preventDefault();void update('name',rename)}}>
-    <label>Workspace name<input name="name" required minLength={2} maxLength={64} value={name} readOnly={locked} onChange={e=>setName(e.target.value)}/></label>
-    <button disabled={locked}>Save name</button></form>
-    {feedback('name')}
     <form onSubmit={e=>{
       e.preventDefault()
       const d=new FormData(e.currentTarget)
@@ -202,17 +257,27 @@ function Account({session:s,select}:{session:Session,select:(s:Session)=>void}){
       const supplier=role==='supplier'?String(d.get('supplier_id')).trim():''
       void update('members',()=>assign(uid,role,supplier))
     }}>
-    <label>Member’s user ID<input name="uid" required/></label>
+    <label>Member’s user ID<input name="uid" required autoComplete="off" spellCheck={false}/></label>
     <label>Role<select name="role" aria-describedby="role-info" value={role} onChange={e=>setRole(e.target.value)}><option value="buyer">Buyer</option><option value="supplier">Supplier</option></select></label>
-    <p id="role-info">{role==='buyer'?'Buyers can view published offers.':'Suppliers can manage their assigned catalogue.'}</p>
-    <label>Supplier ID for supplier access<input name="supplier_id" placeholder="e.g. mill-01"/></label>
-    <p>Use a unique ID for each supplier. Reusing an ID grants access to that supplier’s existing records.</p>
+    <p id="role-info">{role==='buyer'?'Buyers can search published offers in this workspace. No supplier ID is needed.':'Suppliers can manage listings in their assigned catalogue.'}</p>
+    {role==='supplier'&&<>
+      <label>Supplier ID for supplier access<input name="supplier_id" required aria-describedby="supplier-id-info" autoComplete="off" spellCheck={false}/></label>
+      <p id="supplier-id-info">Choose a unique ID for each supplier using letters, numbers, hyphens or underscores (1–64 characters).
+        {' '}<code>primary</code> is reserved for the owner{local&&<> and <code>demo</code> is reserved in local preview</>}.
+        Reusing an ID can expose existing supplier records.</p>
+    </>}
     <button disabled={locked||loading}>Add or update member</button></form>
     {feedback('members')}
-    {members===null?<button className="sam-link" disabled={locked||loading} onClick={loadMembers}>Reload members</button>:
+    <h3>Workspace members</h3>
+    {loading?<p role="status">Loading members…</p>:members===null?<button className="sam-link" disabled={locked||loading} onClick={loadMembers}>Reload members</button>:
+    members.length===0?<p>Only you have access so far.</p>:
     members.map(m=><div key={m.uid} className="sam-member"><span id={'member-'+m.uid}>{m.uid} · {m.roles.join(', ')} {m.supplier_ids.join(', ')}</span>{' '}
       <button className="sam-link" disabled={locked} aria-label={members.length>1?'Remove '+m.uid:undefined} aria-describedby={'member-'+m.uid}
         onClick={()=>{if(confirm('Remove access for '+m.uid+'?'))void update('members',()=>assign(m.uid,'remove'))}}>Remove</button></div>)}
+    <form className="sam-rename sam-divider" onSubmit={e=>{e.preventDefault();void update('name',rename)}}>
+    <label>Workspace name<input name="name" required minLength={2} maxLength={64} value={name} readOnly={locked} onChange={e=>setName(e.target.value)}/></label>
+    <button disabled={locked}>Save name</button></form>
+    {feedback('name')}
     </section>}</div></div>
 }
 

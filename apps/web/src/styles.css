@@ -28,15 +28,45 @@
 .sam-links{display:flex;justify-content:space-between}
 .sam-form .sam-link,.sam-links button{padding:6px 0;border:0;background:none;color:#006958;font-size:14px}
 .sam-form [role=alert]{color:#904212;font-size:14px}
-.sam-account{max-width:1000px;margin:auto;overflow-wrap:anywhere}
-.sam-account h1{margin-bottom:0;letter-spacing:-1px}
-.sam-account h2{font-size:23px}
-.sam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr));gap:22px;align-items:start;margin-top:30px}
-.sam-grid .sam-form{padding:26px;background:white;border:1px solid #dce3e0;border-radius:13px;max-width:none;min-width:0;overflow-wrap:anywhere}
-.sam-grid form{display:grid;gap:15px}
-.sam-member{padding-top:12px;font-size:14px;border-top:1px solid #dce3e0}
+.sam-account{max-width:1080px;margin:auto;overflow-wrap:anywhere}
+.sam-account h1{margin:0;letter-spacing:-1px;font-size:clamp(27px,4vw,34px)}
+.sam-identity{font-size:14px;color:#536763;margin:3px 0 22px}
+.sam-identity strong{color:#113e35}
+.sam-guide{padding:22px 26px;background:#e5efe9;color:#113e35;border-radius:14px}
+.sam-account h2{font-size:22px;letter-spacing:-.6px;margin:0;line-height:1.25}
+.sam-guide p,.sam-guide ol{font-size:14px;color:#355c52}
+.sam-guide p{margin:7px 0 18px;max-width:95ch}
+.sam-guide ol{margin:0;padding:17px 0 0;border-top:1px solid #c3d9ce;list-style:none;counter-reset:step;display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:24px}
+.sam-guide li{counter-increment:step;position:relative;padding-left:35px}
+.sam-guide li::before{content:counter(step);position:absolute;left:0;top:-1px;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:#0a5d4e;color:white;font-weight:650;font-size:13px}
+.sam-guide strong{display:block;margin-bottom:5px;font-size:15px;color:#113e35}
+.sam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,370px),1fr));gap:20px;align-items:start;margin-top:20px}
+.sam-grid .sam-form{padding:26px;background:white;border:1px solid #dce3e0;border-radius:13px;max-width:none;gap:16px}
+.sam-grid form{display:grid;gap:14px}
+.sam-grid p{font-size:14px}
+.sam-grid h3{font-size:16px;margin:5px 0 -6px}
+.sam-grid .sam-divider{margin-top:6px;padding-top:20px;border-top:1px solid #dce3e0}
+.sam-grid :is(label,form){min-width:0}
+.sam-grid input,.sam-grid select{padding:10px 12px}
+.sam-grid button:not(:disabled):hover{background:#084e43}
+.sam-grid .sam-link:not(:disabled):hover{background:transparent;text-decoration:underline}
+.sam-id,.sam-grid .sam-rename{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 9px;align-items:end}
+.sam-id input{font:14px/1.65 ui-monospace,Consolas,monospace;background:#f6f8f7;color:#23473e}
+.sam-id button{display:flex;align-items:center;gap:6px;padding:0 13px;height:45px;background:white;border:1px solid #a6c2b8;color:#006958;font-size:14px}
+.sam-id svg{width:18px;height:18px}
+.sam-grid .sam-id button:hover{background:#e5efe9}
+.sam-id p{grid-column:1/-1;font-size:13px}
+.sam-grid .sam-rename button{padding:11px 14px}
+.sam-grid :is(#role-info,#supplier-id-info){margin-top:-6px}
+.sam-grid code{color:#113e35;font-weight:650}
+.sam-member{display:flex;gap:14px;align-items:center;justify-content:space-between;padding-top:10px;font-size:14px;border-top:1px solid #dce3e0}
+.sam-member .sam-link{color:#944621;flex:none}
 .sam-notice{background:#173d35;color:white;border-radius:10px;padding:12px 16px;font-size:14px;overflow-wrap:anywhere;scroll-margin:12px}
 @media(max-width:850px){
+.sam-guide{padding:18px}
+.sam-guide ol{grid-template-columns:1fr;gap:16px}
+.sam-guide strong{margin-bottom:2px}
+.sam-grid{grid-template-columns:minmax(0,1fr)}
 .sam-bar>div{gap:12px;padding:14px 16px 0;flex-wrap:wrap}
 .sam-bar nav{order:3;width:100%;margin:0;gap:22px}
 .sam-bar nav a{padding:8px 0 11px}
@@ -46,4 +76,9 @@
 .sam-story{display:block;background:white;padding:20px 24px}
 .sam-lead{display:none}
 .sam-entry{padding:16px 26px 32px}.sam-grid .sam-form{padding:18px}
+}
+@media(max-width:440px){
+.sam-grid .sam-rename{grid-template-columns:minmax(0,1fr);gap:12px}
+.sam-grid input,.sam-grid select{font-size:16px}
+.sam-id button{height:48px;padding:0 10px}
 }

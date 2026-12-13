@@ -6,7 +6,7 @@ The application is designed for multiple business domains through versioned fiel
 
 ## Project status
 
-The React and FastAPI application supports verified email accounts, private workspaces, role assignments, catalogue publication, CSV review, evidence uploads and reviewed extraction. Buyers can dictate or type requests, follow specialist tasks, compare offers and explicitly approve an unsent request for quotation. Changed source records invalidate pending reviews.
+The React and FastAPI application supports verified email accounts, private workspaces, role assignments, catalogue publication, CSV review, evidence uploads and reviewed extraction. Buyers and suppliers can speak or type to a manager. Buyers can follow specialist tasks, compare offers and explicitly approve an unsent request for quotation. Changed source records invalidate pending reviews.
 
 The production configuration uses Google Cloud Identity Platform with the Firebase SDK, Firestore and Cloud Storage. Gemini on Vertex AI supports request interpretation, document extraction and optional Live audio. Python coordinates specialist tasks and validates quantities and prices. The first release ends at a saved draft. Orders, external sending, automatic spreadsheet sync and independent certificate verification are outside this release.
 
@@ -15,6 +15,16 @@ The production configuration uses Google Cloud Identity Platform with the Fireba
 | `GET /health` | Application health |
 | `GET /api/v1/ping` | Frontend/backend contract check |
 | `GET /api/v1/me` | Returns the authenticated workspace and roles |
+
+## Working with a trading partner
+
+Think of a workspace as a private room with one shared catalogue. Switching tabs changes what you do in that room. It keeps your identity, so your own stock is excluded from buyer searches.
+
+1. The person joining signs in separately, opens **Workspace** and shares **Your user ID** with the owner.
+2. The owner opens **Workspace → Manage access**, enters that user ID and chooses a role. Choose **Buyer** if the owner sells the stock. Choose **Supplier** if the owner wants to buy, and give the supplier a unique supplier ID. People with the same supplier ID can manage the same inventory.
+3. The owner saves access and shares **Current workspace ID**. The new member enters it under **Switch workspace** and chooses **Open workspace**. Check the name before publishing or searching.
+4. Under **Supplier → Add product**, choose **Start voice** or type what is available. Answer follow-up questions, correct the fields, review and publish. A draft stays private until publication.
+5. The other person opens **Buyer**, asks who has the product, then gives a quantity, destination and date. Try changing the quantity in the same conversation. Check the supplier, price and outstanding questions before opening a review.
 
 ## Architecture
 

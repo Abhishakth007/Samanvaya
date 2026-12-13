@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
 from samanvaya.main import create_app
-from samanvaya.product import sourcing
+from samanvaya.product import access, sourcing
 from samanvaya.product.ports import RequestContext
 from samanvaya.product.store import store
 
@@ -34,7 +34,7 @@ def brief(**changes):
 def seed(**changes):
     now = datetime.now(UTC).isoformat()
     offer = {
-        "offer_id": OFFER, "supplier_id": "demo", "supplier_name": "Cable Works",
+        "offer_id": OFFER, "supplier_id": "mill", "supplier_name": "Cable Works",
         "product_name": "Steel cable", "profile_id": "general", "profile_version": 1,
         "source_revision": "rev1", "observed_at": now, "published_at": now, "expires_at": None,
         "quantity": "12.5", "unit": "m", "currency": "INR", "price_minor": 100,
@@ -47,7 +47,7 @@ def seed(**changes):
 
 def evidence(**changes):
     file = {
-        "file_id": FILE, "supplier_id": "demo", "name": "Quality.pdf", "status": "published",
+        "file_id": FILE, "supplier_id": "mill", "name": "Quality.pdf", "status": "published",
         "scope": "product", "reference": "Steel cable", "source_revision": "file1",
         "fields": {"document_type": "Quality", "product_name": "Steel cable"}, **changes,
     }
@@ -380,6 +380,18 @@ def test_execution_failure_is_durable_and_private(client, monkeypatch, problem, 
     assert client.post(f"{BASE}/runs/{rid}/execute", json={}).status_code == 409
 
 
+def test_self_supply_is_never_returned_or_approved(client):
+    seed(supplier_id="demo")
+    assert search(client)["offers"] == []
+    seed(published_by="local")
+    assert search(client)["offers"] == []
+    seed()
+    path, data, _ = review(client)
+    seed(drafted_by="local")
+    assert client.post(BASE + path, json=data).status_code == 409
+    assert client.get(BASE + "/drafts").json() == []
+
+
 def test_published_supplier_records_through_draft_history(client):
     pdf = PdfWriter()
     pdf.add_blank_page(width=200, height=200)
@@ -405,6 +417,11 @@ def test_published_supplier_records_through_draft_history(client):
     oid = offer["offer_id"]
     published = post(client, f"/catalogue/{oid}/publish", draft_id=offer["draft_id"],
                      expected_revision=None)
+    assert "published_by" not in published and "drafted_by" not in published
+    assert search(client, required_evidence=["Quality"])["offers"] == []
+    member = {"uid": "separatebuyer", "role": "buyer"}
+    assert client.put(BASE + "/members", json=member).status_code == 200
+    client.app.dependency_overrides[access.principal] = lambda: member
     result = search(client, required_evidence=["Quality"])
     assert result["offers"] == [published]
     assert result["source_versions"][fid] == file["source_revision"]
@@ -412,7 +429,9 @@ def test_published_supplier_records_through_draft_history(client):
     draft = post(client, f"/approvals/{item['approval_id']}/confirm",
                  approved=True, payload_hash=item["payload_hash"], idempotency_key="save")
     assert client.get(BASE + "/drafts").json() == [draft]
+    client.app.dependency_overrides.clear()
     assert publish_evidence()["source_revision"] != file["source_revision"]
+    client.app.dependency_overrides[access.principal] = lambda: member
     assert client.get(BASE + "/drafts").json() == [{**draft, "stale": True}]
     assert client.get(BASE + "/catalogue").json() == [published]
 

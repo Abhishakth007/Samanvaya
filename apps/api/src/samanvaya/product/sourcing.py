@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from starlette.concurrency import run_in_threadpool
 
 from ..intelligence.service import AgentServiceImpl
-from .access import budget, context, require_role, personal
+from .access import budget, context, own_supply as _own_supply, require_role, personal
 from .evidence_policy import checked_evidence_labels, evidence_label
 from .matching import matches_product, product_terms, units_match
 from .ports import DocumentContent, EventDraft, Offer, RequestContext, Requirement, SourcingProposal
@@ -268,6 +268,7 @@ class SourcingGateway:
             self.offers = {
                 row["offer_id"]: _project(row, _OFFER_FIELDS)
                 for row in rows if _published(row, requirement, self.ctx.workspace_id)
+                and not _own_supply(self.ctx, row)
             }
             self._searched = True
         return deepcopy(list(self.offers.values()))
@@ -372,7 +373,8 @@ def _current_result(read, ctx, run):
     files = {}
     for oid in result["candidate_offer_ids"]:
         offer = read("offers", oid)
-        if not _published(offer, req, ctx.workspace_id) or offer["offer_id"] != oid:
+        if (not _published(offer, req, ctx.workspace_id) or offer["offer_id"] != oid
+                or _own_supply(ctx, offer)):
             raise _changed()
         _check_terms(req, offer, now)
         offers.append(_project(offer, _OFFER_FIELDS))

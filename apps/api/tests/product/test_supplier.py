@@ -98,8 +98,9 @@ def test_catalogue_competing_drafts_and_immutable_history(client):
         path, body = _publish(obsolete, expected)
         assert client.post(ROOT + path, json=body).status_code == 409
     assert store.get("local", f"offers/{offer_id}/revisions", revision)["quantity"] == "12.500"
-    assert store.get("local", "offers", offer_id) == second
+    assert store.get("local", "offers", offer_id) == {**second, "published_by": "local", "drafted_by": "local"}
     assert client.get(ROOT + "/catalogue").json() == [second]
+    assert client.get(ROOT + "/catalogue?sourcing=true").json() == []
 
 
 @pytest.mark.parametrize("invalid", [

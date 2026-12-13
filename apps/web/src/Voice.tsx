@@ -1,225 +1,126 @@
-import { useEffect, useRef, useState } from 'react';
-import { token, type Session } from './api';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { Session } from './api';
+import type { Offer, Proposal } from './Buyer';
+import type { Requirement } from './buyerRequest';
 import { speechDraft, type SpeechDraft } from './buyerSpeech';
+import { appendCaption, startVoice, type Caption, type ListingField, type Mode, type Phase,
+  type Recognizer } from './voiceSession';
 import './voice.css';
 
-type Props = { session: Session; unit: string; onApply: (draft: SpeechDraft, original: string) => void };
-type Phase = 'idle' | 'starting' | 'listening' | 'finishing';
-type Recognition = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onstart: () => void;
-  onresult: (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
-  onerror: (e: { error: string }) => void;
-  onend: () => void;
-  start(): void;
-  stop(): void;
-  abort(): void;
-};
-type Recognizer = new () => Recognition;
+export type CatalogueMatch = Pick<Offer, 'supplier_name' | 'product_name' | 'unit' | 'quantity' |
+  'price_minor' | 'currency' | 'lead_days' | 'profile_id' | 'source_revision'> & { evidence_count: number };
 
-class Playback {
-  private sources = new Set<AudioBufferSourceNode>();
-  private next = 0;
-  constructor(private audio: AudioContext) {}
+export type ConversationEvent =
+  | { type: 'tool'; name: string; state: 'started' | 'completed' }
+  | { type: 'catalogue'; product: string; offers: CatalogueMatch[]; summary: string }
+  | { type: 'search_started'; run_id: string; requirement: Requirement }
+  | { type: 'search_result'; requirement: Requirement; proposal: Proposal; summary: string }
+  | { type: 'review_offer'; offer_id: string; run_id: string }
+  | { type: 'notice'; message: string };
 
-  play(bytes: ArrayBuffer) {
-    const pcm = new DataView(bytes);
-    const buffer = this.audio.createBuffer(1, pcm.byteLength / 2, 24000);
-    const samples = buffer.getChannelData(0);
-    for (let i = 0; i < samples.length; i++) samples[i] = pcm.getInt16(2 * i, true) / 32768;
-    const source = this.audio.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.audio.destination);
-    source.onended = () => this.sources.delete(source);
-    this.sources.add(source);
-    const when = Math.max(this.audio.currentTime, this.next);
-    source.start(when);
-    this.next = when + buffer.duration;
-  }
-
-  interrupt() {
-    for (const source of this.sources) source.stop();
-    this.sources.clear();
-    this.next = 0;
-  }
-}
-
-const unavailable = 'Live voice is unavailable. You can still type your request.';
-const permission = 'Allow microphone access to dictate, or type your request.';
-const errors: Record<number, string> = {
-  4401: 'Sign in again to use live voice.',
-  4403: 'Live voice requires buyer access.',
-  4408: 'The voice session timed out.',
-  4429: 'Voice limit reached. Try again later.',
+export type SupplierDraftEvent = {
+  type: 'supplier_draft';
+  fields: Partial<Record<ListingField, string>>;
+  missing: string[];
+  summary: string;
 };
 
-// Keep capture and all delayed callbacks private to a single recording.
-function record(
-  wid: string, Browser: Recognizer | undefined, phase: (value: Phase) => void,
-  update: (text: string) => void, done: (error: string) => void,
-) {
-  let audio: AudioContext | undefined;
-  let playback: Playback | undefined;
-  let stream: MediaStream | undefined;
-  let mic: AudioWorkletNode | undefined;
-  let socket: WebSocket | undefined;
-  let recognition: Recognition | undefined;
-  let listening = false;
-  let finishing = false;
-  let disposed = false;
-  let transcript = '';
-  let timer = window.setTimeout(() => finish('Voice took too long to start. Please retry.'), 25000);
+type SharedProps = {
+  session: Session;
+  onActive: (active: boolean) => void;
+  disabled?: boolean;
+};
+type Props = SharedProps & {
+  unit: string;
+  onApply: (draft: SpeechDraft, original: string) => void;
+  onEvent: (event: ConversationEvent) => void;
+};
+type SupplierProps = SharedProps & { onDraft: (event: SupplierDraftEvent) => void };
 
-  function releaseAudio() {
-    stream?.getTracks().forEach(track => track.stop());
-    stream = undefined;
-    mic?.port.close();
-    mic?.disconnect();
-    mic = undefined;
-    playback?.interrupt();
-    playback = undefined;
-    void audio?.close();
-    audio = undefined;
-  }
-
-  function dispose() {
-    if (disposed) return;
-    disposed = true;
-    window.clearTimeout(timer);
-    releaseAudio();
-    socket?.close();
-    recognition?.abort();
-  }
-
-  function finish(error = '') {
-    if (disposed) return;
-    dispose();
-    done(error || (listening && !transcript.trim() ? 'No speech detected. Please try again.' : ''));
-  }
-
-  function stop() {
-    if (disposed || finishing) return;
-    if (!listening) return finish();
-    finishing = true;
-    releaseAudio();
-    phase('finishing');
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => finish('Check the last few words of your transcript.'), 4000);
-    try {
-      if (recognition) recognition.stop();
-      else if (socket?.readyState === WebSocket.OPEN) socket.send('stop');
-      else finish(unavailable);
-    } catch {
-      finish(unavailable);
-    }
-  }
-
-  function ready(seconds: number) {
-    listening = true;
-    phase('listening');
-    window.clearTimeout(timer);
-    timer = window.setTimeout(stop, (seconds - 5) * 1000);
-  }
-
-  async function start() {
-    if (Browser) {
-      const speech = recognition = new Browser();
-      speech.lang = navigator.language;
-      speech.continuous = true;
-      speech.interimResults = true;
-      speech.onstart = () => { if (!disposed) ready(120); };
-      speech.onresult = event => {
-        if (disposed) return;
-        transcript = Array.from(event.results, result => result[0].transcript.trim()).join(' ');
-        update(transcript);
-      };
-      speech.onerror = event => finish(event.error === 'not-allowed' ? permission
-        : 'Browser dictation stopped. Check your microphone or type your request.');
-      speech.onend = () => finish();
-      speech.start();
-      return;
-    }
-
-    const context = audio = new AudioContext();
-    playback = new Playback(context);
-    await context.resume();
-    if (disposed) return;
-    await context.audioWorklet.addModule('/api/v1/live/microphone.js');
-    if (disposed) return;
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
-    // A permission dialog can outlive the panel or the startup timeout.
-    if (disposed) return releaseAudio();
-    stream.getAudioTracks()[0].onended = () => finish('Microphone disconnected.');
-    const credential = await token();
-    if (disposed) return;
-    const ws = socket = new WebSocket(
-      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/v1/live',
-    );
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => {
-      if (!disposed) ws.send(JSON.stringify({ wid, token: credential }));
-    };
-    ws.onclose = event => finish(finishing && event.code === 1000 ? '' : errors[event.code] || unavailable);
-    ws.onmessage = event => {
-      if (disposed) return;
-      try {
-        if (event.data instanceof ArrayBuffer) {
-          if (!finishing) playback?.play(event.data);
-          return;
-        }
-        const message = JSON.parse(event.data);
-        if (message.type === 'ready' && !listening && stream) {
-          mic = new AudioWorkletNode(context, 'buyer-mic', { channelCount: 1, channelCountMode: 'explicit' });
-          mic.onprocessorerror = () => finish(unavailable);
-          mic.port.onmessage = frame => {
-            if (disposed || finishing || ws.readyState !== WebSocket.OPEN) return;
-            if (ws.bufferedAmount > 32000) return finish('Connection is too slow for live voice.');
-            ws.send(frame.data);
-          };
-          // The processor writes only to its message port. Its audio output is silent.
-          context.createMediaStreamSource(stream).connect(mic).connect(context.destination);
-          ready(message.seconds);
-        } else if (message.type === 'interrupted') {
-          playback?.interrupt();
-        } else if (message.type === 'transcript') {
-          transcript += message.text + (message.final ? ' ' : '');
-          update(transcript);
-        }
-      } catch {
-        finish(unavailable);
-      }
-    };
-  }
-
-  // Let the caller register cleanup even if a browser API fails synchronously.
-  void start().catch(error => finish(error.name === 'NotAllowedError' ? permission : unavailable));
-  return { stop, dispose, cancel: () => finish() };
+function conversationKey(session: Session) {
+  return JSON.stringify([session.uid, session.workspace_id, session.voice, session.supplier_ids]);
 }
 
 export default function Voice(props: Props) {
   const { session } = props;
   if (!session.roles.includes('buyer')) return null;
-  return <Dictation key={JSON.stringify([session.uid, session.workspace_id, session.voice])} {...props} />;
+  return <Conversation key={conversationKey(session)} {...props} />;
 }
 
-function Dictation({ session, unit, onApply }: Props) {
-  const active = useRef<ReturnType<typeof record> | null>(null);
+export function SupplierVoice(props: SupplierProps) {
+  const { session } = props;
+  if (!session.roles.includes('supplier') || !session.supplier_ids.length || !session.voice) return null;
+  return <Conversation key={conversationKey(session)} {...props} />;
+}
+
+type Tool = Extract<ConversationEvent, { type: 'tool' }>;
+function toolLabel({ name, state }: Tool) {
+  const running = state === 'started';
+  switch (name) {
+    case 'lookup_catalogue': return running ? 'Checking the supplier catalogue…' : 'Catalogue checked';
+    case 'search_offers': return running ? 'Searching supplier offers…' : 'Offer search finished';
+    case 'review_offer': return running ? 'Preparing offer review…' : 'Review check finished';
+    case 'fill_listing': return running ? 'Filling in listing details…' : 'Listing check finished';
+    default: return name.replaceAll('_', ' ') + (running ? ' in progress…' : ' finished');
+  }
+}
+
+function Transcript({ lines }: { lines: Caption[] }) {
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  function scrollToLatest() {
+    if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }
+  useLayoutEffect(scrollToLatest, [lines]);
+  useLayoutEffect(() => {
+    window.addEventListener('resize', scrollToLatest);
+    return () => window.removeEventListener('resize', scrollToLatest);
+  }, []);
+
+  return <div className="sv-log" ref={log} role="log" aria-label="Conversation transcript" tabIndex={0}
+    onScroll={e => {
+      const node = e.currentTarget;
+      follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+    }}>
+    {lines.map((line, index) => <div key={index} className="sv-line" data-speaker={line.type}
+      aria-busy={!line.final}>
+      <strong>{line.type === 'assistant' ? 'Manager' : 'You'}</strong>
+      <div dir="auto">{line.text}</div>
+    </div>)}
+  </div>;
+}
+
+function Conversation(props: Props | SupplierProps) {
+  const { session, disabled } = props;
+  const supplier = 'onDraft' in props;
+  const active = useRef<ReturnType<typeof startVoice> | null>(null);
+  const latest = useRef(props);
   const [phase, setPhase] = useState<Phase>('idle');
-  const [text, setText] = useState<string | null>(null);
+  const [mode, setMode] = useState<'voice' | 'text' | 'dictation'>('voice');
+  const [muted, setMuted] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [lines, setLines] = useState<Caption[]>([]);
+  const [tool, setTool] = useState<Tool | null>(null);
+  const [notice, setNotice] = useState('');
+  const [message, setMessage] = useState('');
+  const [dictation, setDictation] = useState('');
   const [error, setError] = useState('');
   const speech = window as Window & { SpeechRecognition?: Recognizer; webkitSpeechRecognition?: Recognizer };
   const Browser = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;
-  const live = session.voice && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia
+  const chat = session.voice && !!window.WebSocket;
+  const live = chat && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia
     && !!window.AudioWorkletNode && !!window.AudioContext;
   const idle = phase === 'idle';
-  const reviewing = text !== null;
-  const fallback = Browser && (!live || !!error);
+  const ready = phase === 'listening';
+  const reviewing = idle && !!dictation.trim();
+  const fallback = !supplier && Browser && (!live || !!error);
 
-  useEffect(() => {
+  // Desk changes handlers as runs progress. Keep the same socket across those renders.
+  useLayoutEffect(() => {
+    latest.current = props;
+    if (disabled) active.current?.cancel();
+  });
+  useLayoutEffect(() => {
     const cancel = () => active.current?.cancel();
     const hidden = () => { if (document.hidden) cancel(); };
     window.addEventListener('pagehide', cancel);
@@ -227,60 +128,138 @@ function Dictation({ session, unit, onApply }: Props) {
     return () => {
       window.removeEventListener('pagehide', cancel);
       document.removeEventListener('visibilitychange', hidden);
-      active.current?.dispose();
+      if (active.current) {
+        active.current.dispose();
+        active.current = null;
+        latest.current.onActive(false);
+      }
     };
   }, []);
 
-  function begin(browser?: Recognizer) {
-    if (active.current) return;
+  function begin(input: Mode) {
+    if (disabled || active.current) return;
+    setMode(typeof input === 'function' ? 'dictation' : input);
     setPhase('starting');
     setError('');
-    active.current = record(session.workspace_id, browser, setPhase, setText, message => {
-      active.current = null;
-      setPhase('idle');
-      setText(value => value?.trim() || null);
-      setError(message);
-    });
+    setNotice('');
+    setMuted(false);
+    setTool(null);
+    setDictation('');
+    setLines([]);
+    latest.current.onActive(true);
+    active.current = startVoice(session.workspace_id, input, {
+      phase(value) {
+        setPhase(value);
+        if (value === 'listening' && input === 'text' && active.current?.send(message)) setMessage('');
+      },
+      caption(delta) {
+        setLines(current => appendCaption(current, delta));
+        if (delta.type !== 'assistant' && delta.text) setNotice('');
+      },
+      speaking: setSpeaking,
+      dictation: setDictation,
+      event(event) {
+        if (event.type === 'tool') setTool(event);
+        if (event.type === 'notice') setNotice(event.message);
+        const handlers = latest.current;
+        if ('onDraft' in handlers) {
+          if (event.type === 'supplier_draft') handlers.onDraft(event);
+        } else if (event.type !== 'supplier_draft') handlers.onEvent(event);
+      },
+      done(problem) {
+        active.current = null;
+        setPhase('idle');
+        setSpeaking(false);
+        setTool(null);
+        setError(problem);
+        latest.current.onActive(false);
+      },
+    }, supplier ? 'supplier' : 'buyer');
   }
 
-  function discard() {
-    setText(null);
-    setError('');
+  function send() {
+    if (disabled || !message.trim()) return;
+    if (idle) begin('text');
+    else if (active.current?.send(message)) setMessage('');
   }
 
+  const heading = supplier ? 'Draft a listing' : chat ? 'Sourcing Manager' : 'Voice input';
   const status = {
-    idle: error || (reviewing ? 'Review the transcript before using it.' : live
-      ? 'Speak to Gemini Live. You can interrupt at any time.' : Browser ? '' : 'Dictation unavailable on this device.'),
-    starting: 'Connecting to your microphone…',
-    listening: 'Listening… Stop to review your words.',
-    finishing: 'Microphone off. Finishing transcript…',
+    idle: reviewing ? 'Review your words before applying them.' : lines.length
+      ? 'Conversation ended. Start a new one to continue.' : live
+        ? supplier ? 'Describe your product by voice or text.' : 'Ask about a product by voice or text.'
+        : chat ? 'Type to chat without a microphone.'
+          : fallback ? 'Dictate details for the manual request.' : 'Voice unavailable. Use the form.',
+    starting: mode === 'text' ? 'Connecting to the Manager…' : 'Connecting to your microphone…',
+    listening: mode === 'text' ? 'Text chat · Mic off' : mode === 'dictation' ? 'Listening… Stop to review.'
+      : (muted ? 'Mic muted' : 'Listening') + (speaking ? ' · Manager speaking' : ''),
+    finishing: mode === 'text' ? 'Ending chat…' : 'Microphone off. Finishing transcript…',
   };
 
-  return <div className="sv-voice">
-    <div className="sv-voice-row">
-      {idle && !reviewing && live && <button type="button" onClick={() => begin()}>
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+  return <section className={supplier ? 'sv-voice sv-listing' : 'by-panel sv-voice'} aria-label={heading}>
+    <div className="sv-voice-row sv-header">
+      <div>
+        {supplier ? <h3>{heading}</h3> : <h2>{heading}</h2>}
+        {supplier && <span className="sv-workspace">Workspace · {session.workspace_name || session.workspace_id}</span>}
+      </div>
+      {idle && !reviewing && live && <button type="button" className="sv-voice-use" disabled={disabled}
+        onClick={() => begin('voice')}>
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
           <rect x="9" y="2" width="6" height="13" rx="3" />
           <path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6" />
         </svg>Start voice
       </button>}
-      {!idle && <button type="button" className="sv-voice-stop" disabled={phase === 'finishing'}
-        onClick={() => active.current?.stop()}>{phase === 'starting' ? 'Cancel' : 'Stop'}</button>}
-      <span role="status">{status[phase]}</span>
+      {!idle && <div className="sv-voice-row">
+        {ready && mode === 'voice' && <button type="button" onClick={() => {
+          active.current?.mute(!muted);
+          setMuted(!muted);
+        }}>{muted ? 'Unmute' : 'Mute'}</button>}
+        <button type="button" className="sv-voice-stop" disabled={phase === 'finishing'}
+          onClick={() => active.current?.stop()}>{phase === 'starting' ? 'Cancel' : 'Stop'}</button>
+      </div>}
     </div>
+    <div role="status" className="sv-status">
+      {ready && mode !== 'text' && !muted && <span className="sv-listening" aria-hidden="true" />}
+      {status[phase]}
+    </div>
+    {lines.length > 0 && <>
+      <Transcript lines={lines} />
+      {idle && <button type="button" className="sv-clear" onClick={() => setLines([])}>Clear transcript</button>}
+    </>}
+    {tool && <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
+    {(error || notice) && <div role="alert">{error || notice}</div>}
+    {chat && !reviewing && (idle || mode !== 'dictation') && <div className="sv-composer">
+      <textarea aria-label="Message the Manager" rows={2} maxLength={1000} value={message}
+        placeholder={!idle ? 'Type a follow-up or correction…' : supplier
+          ? 'Describe your stock, unit price and lead time…' : 'What do you need to source?'}
+        readOnly={!idle && !ready} disabled={disabled} onChange={e => setMessage(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            send();
+          }
+        }} />
+      {message.length >= 900 && <span>{message.length}/1000</span>}
+      <button type="button" onClick={send} className="sv-voice-use"
+        disabled={disabled || (!ready && !idle) || !message.trim()}>Send</button>
+    </div>}
+    {supplier && <small>You can edit the draft before you review and publish it.</small>}
     {idle && !reviewing && fallback && <div className="sv-voice-row">
-      <button type="button" onClick={() => begin(Browser)}>Use browser dictation</button>
+      <button type="button" disabled={disabled} onClick={() => begin(Browser)}>Use browser dictation</button>
       <span>Your browser may send audio to its speech service.</span>
     </div>}
-    {!idle && phase !== 'starting' && <div className="sv-voice-review">
+    {!idle && mode === 'dictation' && phase !== 'starting' && <div className="sv-voice-review">
       <label>Voice transcript
-        <textarea rows={3} readOnly value={text ?? ''}
-          placeholder="Your words will appear here…" />
+        <textarea rows={3} readOnly value={dictation} placeholder="Your words will appear here…" />
       </label>
     </div>}
-    {idle && reviewing && <SpeechReview original={text} unit={unit} onApply={onApply} discard={discard} />}
-  </div>;
+    {reviewing && !supplier && <fieldset disabled={disabled}>
+      <SpeechReview original={dictation.trim()} unit={props.unit} onApply={props.onApply}
+        discard={() => { setDictation(''); setError(''); }} />
+    </fieldset>}
+  </section>;
 }
 
 function SpeechReview({ original, unit, onApply, discard }: {
@@ -324,7 +303,7 @@ function SpeechReview({ original, unit, onApply, discard }: {
         {structured ? 'Apply reviewed fields' : 'Use as description'}
       </button>
       <button type="button" onClick={discard}>Discard</button>
-      {!structured && <span>This replaces the description above.</span>}
+      {!structured && <span>This replaces the manual request description.</span>}
     </div>
   </div>;
 }

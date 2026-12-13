@@ -46,6 +46,9 @@ def server(monkeypatch):
     async def receive():
         if state.turns:
             for content in state.turns.pop(0):
+                if isinstance(content, types.LiveServerMessage):
+                    yield content
+                    continue
                 yield types.LiveServerMessage(server_content=content)
         else:
             await state.end.wait()
@@ -54,13 +57,20 @@ def server(monkeypatch):
             })
             await asyncio.Future()
 
+    async def send_tool_response(*, function_responses):
+        state.responses.extend(function_responses)
+        state.replied.set()
+
     @asynccontextmanager
     async def connect(*, model, config):
         state.calls.append(("connect", model))
         state.config = config
         state.end = asyncio.Event()
+        state.responses = []
+        state.replied = asyncio.Event()
         try:
-            yield SimpleNamespace(send_realtime_input=send_realtime_input, receive=receive)
+            yield SimpleNamespace(send_realtime_input=send_realtime_input, receive=receive,
+                                  send_tool_response=send_tool_response)
         finally:
             state.closed = True
 
@@ -230,3 +240,147 @@ def test_disconnect_cancels_receive(server):
         assert ws.receive_json()["type"] == "ready"
         ws.close()
     assert server.closed
+
+
+TALK = {**HELLO, "conversation": True}
+
+
+def tool(name="lookup_catalogue", call_id="a"):
+    return types.LiveServerMessage(tool_call={"function_calls": [
+        {"id": call_id, "name": name, "args": {"product": "Basmati Rice"}},
+    ]})
+
+
+def test_conversation_has_only_lookup_search_and_review(server):
+    server.turns = [[{"output_transcription": {"text": "Hello"}, "turn_complete": True}]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        names = {d.name for t in server.config.tools for d in t.function_declarations}
+        assert names == {"lookup_catalogue", "search_offers", "review_offer"}
+        assert server.config.output_audio_transcription
+        assert ws.receive_json()["text"] == "Hello"
+        ws.send_json({"type": "message", "text": "How much for 50 kg?"})
+        ws.send_bytes(PCM)
+        ws.send_text("stop")
+        while ws.receive()["type"] != "websocket.close":
+            pass
+    assert server.sent[0] == {"text": "How much for 50 kg?"}
+
+
+def test_conversation_replies_to_the_call_and_streams_public_results(server, monkeypatch):
+    from samanvaya.product.conversation import Conversation
+
+    async def lookup(self, name, args):
+        assert name == "lookup_catalogue" and args == {"product": "Basmati Rice"}
+        return {"summary": "One supplier"}
+
+    monkeypatch.setattr(Conversation, "call", lookup)
+    server.turns = [[tool()]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json() == {"type": "tool", "name": "lookup_catalogue", "state": "started"}
+        assert ws.receive_json() == {"type": "tool", "name": "lookup_catalogue", "state": "completed"}
+        ws.send_text("stop")
+        while ws.receive()["type"] != "websocket.close":
+            pass
+    result, = server.responses
+    assert result.id == "a" and result.name == "lookup_catalogue"
+    assert result.response == {"summary": "One supplier"}
+    assert server.calls.count(("auth", "work-1", "test-token")) >= 2
+    assert server.calls.count(("budget", "work-1", "voice")) == 1
+
+
+@pytest.mark.parametrize("frame", [
+    {"type": "approve", "approved": True},
+    {"type": "message", "text": "check", "wid": "other"},
+    {"type": "message", "text": "  "},
+    {"type": "message", "text": "x" * 1001},
+])
+def test_session_text_is_never_a_direct_tool_command(server, frame):
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json(frame)
+        closed(ws, 1008)
+    assert not server.sent
+
+SUPPLY = {**TALK, "side": "supplier"}
+
+
+def test_supplier_session_collects_a_draft_without_buyer_tools(server):
+    server.roles = {"supplier"}
+    server.turns = [[types.LiveServerMessage(tool_call={"function_calls": [
+        {"id": "draft", "name": "fill_listing", "args": {"product_name": "Basmati Rice"}},
+    ]})]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(SUPPLY)
+        assert ws.receive_json()["type"] == "ready"
+        assert [f.name for t in server.config.tools for f in t.function_declarations] == ["fill_listing"]
+        assert ws.receive_json()["state"] == "started"
+        draft = ws.receive_json()
+        assert draft["type"] == "supplier_draft"
+        assert draft["fields"] == {"product_name": "Basmati Rice"} and "quantity" in draft["missing"]
+        assert ws.receive_json()["state"] == "completed"
+        ws.send_text("stop")
+        while ws.receive()["type"] != "websocket.close":
+            pass
+    assert server.responses[0].response["status"] == "needs_input"
+
+
+@pytest.mark.parametrize("hello,roles", [(SUPPLY, {"buyer"}), (TALK, {"supplier"})])
+def test_side_is_checked_before_charging(server, hello, roles):
+    server.roles = roles
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(hello)
+        closed(ws, 4403)
+    assert not any(call[0] in ("budget", "connect") for call in server.calls)
+
+
+@pytest.mark.parametrize("hello,name", [
+    (SUPPLY, "search_offers"), (TALK, "fill_listing"), (TALK, "approve"),
+    (SUPPLY, "publish_offer"),
+])
+def test_unavailable_actions_never_dispatched(server, hello, name):
+    server.roles = {"buyer", "supplier"}
+    server.turns = [[tool(name)]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(hello)
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_text("stop")
+        while ws.receive()["type"] != "websocket.close":
+            pass
+    assert "unavailable" in server.responses[0].response["error"]
+    assert len([c for c in server.calls if c[0] == "auth"]) == 1
+
+
+def test_changed_membership_closes_before_tool_dispatch(server, monkeypatch):
+    check = live._check_access
+
+    def changed(hello):
+        ctx = check(hello)
+        server.roles.clear()
+        return ctx
+
+    monkeypatch.setattr(live, "_check_access", changed)
+    server.turns = [[tool()]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["state"] == "started"
+        assert ws.receive_json()["state"] == "completed"
+        closed(ws, 4403)
+    assert not server.responses
+
+
+def test_cancelled_call_cannot_leak_a_stale_response(server):
+    server.turns = [[tool(), types.LiveServerMessage(tool_call_cancellation={"ids": ["a"]}),
+                     tool("unavailable", "b")]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_text("stop")
+        while ws.receive()["type"] != "websocket.close":
+            pass
+    assert [r.id for r in server.responses] == ["b"]

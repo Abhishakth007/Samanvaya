@@ -23,6 +23,20 @@ def _unit(value: str) -> str:
     return _ALIASES.get(value, value)
 
 
+_SPOKEN_UNITS = {
+    word: symbol for symbol, words in {
+        "kg": "kilogram kilograms kilogramme kilogrammes kgs",
+        "g": "gram grams", "m": "metre metres meter meters",
+        "l": "litre litres liter liters", "piece": "pieces",
+    }.items() for word in words.split()
+}
+
+
+def spoken_unit(value: str) -> str:
+    """Normalize full words in a suggested form field. Preserve symbol case."""
+    return _SPOKEN_UNITS.get(value.lower(), value)
+
+
 def units_match(stated: str, requested: str) -> bool:
     return _unit(stated) == _unit(requested)
 

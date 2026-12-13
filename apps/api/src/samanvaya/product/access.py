@@ -54,7 +54,8 @@ def member_context(wid, uid):
     member = store.get(wid, "members", uid)
     if not member or not member.get("roles"):
         raise HTTPException(403, "This account does not have access to that workspace.")
-    return RequestContext(uid, wid, frozenset(member["roles"]), frozenset(member["supplier_ids"]))
+    return RequestContext(uid, wid, frozenset(member["roles"]), frozenset(member["supplier_ids"]),
+                          frozenset(member.get("excluded_supplier_ids", ())))
 
 
 def authorize(wid, token):
@@ -68,6 +69,13 @@ def context(wid: str, user=Depends(principal)):
 def require_role(ctx, role):
     if role not in ctx.roles:
         raise HTTPException(403, "Your role does not allow this action.")
+
+
+def own_supply(ctx: RequestContext, item: dict) -> bool:
+    """Match trusted workspace identities, independent of the supplier display name."""
+    supplier = item.get("supplier_id")
+    return (supplier in ctx.supplier_ids or supplier in ctx.excluded_supplier_ids
+            or ctx.uid in (item.get("published_by"), item.get("drafted_by")))
 
 
 def budget(ctx, kind):
@@ -126,7 +134,8 @@ def rename(wid:str, profile:Profile, ctx=Depends(context)):
 @router.get("/workspaces/{wid}/members")
 def members(wid:str, ctx=Depends(context)):
     require_role(ctx,"admin")
-    return [m for m in store.list(wid,"members") if m.get("roles")]
+    return [{key: m[key] for key in ("uid", "roles", "supplier_ids")}
+            for m in store.list(wid,"members") if m.get("roles")]
 
 
 @router.put("/workspaces/{wid}/members")
@@ -136,8 +145,16 @@ def assign(wid:str, member:Member, ctx=Depends(context)):
         raise HTTPException(422,"Workspace owners already have access.")
     if member.role=="supplier" and not member.supplier_id:
         raise HTTPException(422,"Choose the supplier this person can manage.")
+    if member.role == "supplier" and member.supplier_id in ctx.supplier_ids:
+        raise HTTPException(422, "That supplier ID belongs to the owner. Choose a different supplier ID.")
     budget(ctx,"write")
     record={"uid":member.uid,"roles":[] if member.role=="remove" else [member.role],
             "supplier_ids":[member.supplier_id] if member.role=="supplier" else []}
-    store.put(wid,"members",member.uid,record)
+    def update(tx):
+        previous = tx.get("members", member.uid) or {}
+        excluded = set(previous.get("excluded_supplier_ids", ()))
+        excluded.update(previous.get("supplier_ids", ()))
+        excluded.update(record["supplier_ids"])
+        tx.put("members", member.uid, {**record, "excluded_supplier_ids": sorted(excluded)})
+    store.atomic(wid, update)
     return record

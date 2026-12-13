@@ -90,9 +90,14 @@ Pair `tool.started` and `tool.completed` by `run_id` and `payload.call_id`. Both
 
 ## Voice connection
 
-The live router at `/ws/v1/live` accepts a first JSON message with wid and token. The router verifies buyer access before opening a Gemini session. Dictation is handed to the editable form and cannot perform approval actions.
+The browser opens `/ws/v1/live` with `{wid, token, conversation: true, side: "buyer" | "supplier"}`. The side defaults to buyer. Omitting conversation retains buyer dictation. The server checks the origin, Firebase token, membership, selected role and shared budget before opening Gemini Live. Each tool invocation rechecks membership. Tokens stay out of URLs.
 
-The browser sends the Firebase ID token in the first message. Reject missing/invalid auth after a short timeout, check Origin against an allowlist, and open no Gemini session before membership succeeds. Do not put bearer tokens in URLs. Stop playback on interruption. Keep transcripts editable; speech alone never approves a draft.
+After `ready`, send 16 kHz mono PCM16 LE or `{type: "message", text}` (up to 1,000 characters). The server streams 24 kHz audio, `transcript` and `assistant` deltas with a final flag, `tool` started/completed events and recoverable `notice` messages. Stop playback on `interrupted`. Send plain `stop` to end. Conversational sessions allow up to 240 seconds, 30 typed messages and 12 tool calls.
+
+- Buyer tools emit `catalogue` for preliminary listings, then `search_started` with the requirement and run ID for the event stream. `search_result` contains the validated proposal and summary. `review_offer` opens review for an eligible offer in the latest result. Each new search creates a separate saved request and run. The manual picker uses `GET /catalogue?sourcing=true` to exclude the buyer's supply.
+- The supplier tool `fill_listing` emits `supplier_draft` with validated fields, missing keys and a summary. The form accepts price in major units and converts it for submission. The tool has no storage or publication capability.
+
+Neither conversation can approve, send or reserve. Use the authenticated review and confirmation routes for an unsent quote draft.
 
 ## Shared value rules
 
