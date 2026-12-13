@@ -105,6 +105,14 @@ class Store:
                 return Transaction(wid, memory=self.records).put(collection, id, data)
         Transaction(wid).put(collection, id, data)
 
+    def delete(self, wid, collection, id):
+        key = f"{path(wid, collection)}/{segment(id)}"
+        if local_mode():
+            with self.lock:
+                self.records.pop(key, None)
+        else:
+            db().document(key).delete()
+
     def list(self, wid, collection, limit=None):
         prefix = path(wid, collection) + "/"
         if limit is not None and limit <= 0:

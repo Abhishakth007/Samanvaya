@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SupplierBatch from './SupplierBatch';
-import { appendRows, batchKey, clearSignedOutBatches, publishSelected, restoreBatch, reviewRow,
-  saveBatch, selectable, voiceRows, type BatchRow } from './supplierBatchRows';
+import { appendRows, batchKey, clearSignedOutBatches, inventoryRows, publishSelected, restoreBatch, reviewRow,
+  saveBatch, selectable, voiceRows, type BatchRow, type InventoryRead } from './supplierBatchRows';
 import { parseCsv, productInput, startEdit, type Draft, type Offer } from './supplierCatalogue';
 import type { SupplierBatchEvent } from './Voice';
 
@@ -84,6 +84,46 @@ describe('Supplier batch input and private drafts', () => {
     expect(html).toContain('Certification unverified · ISO 9001');
     expect(html).toContain('Publish selected (1)');
     expect(html).toContain('disabled=""');
+    expect(empty).not.toContain('Import from inventory');
+    expect(renderToStaticMarkup(<SupplierBatch {...props} rows={[]} inventory={vi.fn()} />)).toContain('Import from inventory');
+  });
+});
+
+describe('Inventory import', () => {
+  const read: InventoryRead = {
+    source: { name: 'Whitefield inventory', host: 'example.test', read_at: '2026-12-13T10:00:00+00:00',
+      total: 3, skipped: 0, stock_basis: 'On hand.' },
+    items: [
+      { sku: 'YRN-C30', product_name: 'Carded yarn', quantity: '1250.5', unit: 'kg' },
+      { sku: 'YRN-K40', product_name: 'Combed yarn', quantity: '80', unit: 'kg' },
+      { sku: 'yrn-k40', product_name: 'Combed yarn copy', quantity: '1', unit: 'kg' },
+    ],
+  };
+
+  it('makes unsaved rows with provenance that wait for a price', () => {
+    const { rows, existing } = inventoryRows(read, supplier, 'Mill', [], []);
+    expect(existing).toBe(1);
+    expect(rows.map(row => [row.edit.product_name, row.edit.quantity, row.edit.unit, row.edit.price]))
+      .toEqual([['Carded yarn', '1250.5', 'kg', ''], ['Combed yarn', '80', 'kg', '']]);
+    expect(rows.every(row => row.issue.startsWith('Complete Price per unit') && !selectable(row))).toBe(true);
+    expect(rows[0].edit.rows).toEqual([{ key: 'inventory_sku', value: 'YRN-C30' }, { key: 'inventory_source', value: 'Whitefield inventory' }]);
+    const priced = reviewRow({ ...rows[0].edit, price: '210' }, supplier, rows[0].required);
+    expect(priced.issue).toBe('');
+    const product = productInput(priced.edit, supplier);
+    expect(product.attributes).toMatchObject({ inventory_sku: 'YRN-C30', inventory_source: 'Whitefield inventory' });
+    expect(product.observed_at).toBe('2026-12-13T10:00:00.000Z');
+  });
+
+  it('skips products already in the list or the published catalogue', () => {
+    const first = inventoryRows(read, supplier, 'Mill', [], []).rows;
+    expect(inventoryRows(read, supplier, 'Mill', first, []).rows).toEqual([]);
+    const published = { ...offer, attributes: { inventory_sku: 'yrn-c30' } };
+    expect(inventoryRows(read, supplier, 'Mill', [], [published]).rows.map(row => row.edit.rows[0].value)).toEqual(['YRN-K40']);
+  });
+
+  it('asks for a supplier name when the catalogue has none yet', () => {
+    const [row] = inventoryRows(read, supplier, '', [], []).rows;
+    expect(row.issue).toBe('Complete Price per unit, Supplier name.');
   });
 });
 

@@ -34,6 +34,12 @@ Each account starts with a private workspace. **Publishing a new offer keeps it 
 3. Check the preview before choosing **Confirm listing**. Signed-in, verified marketplace buyers see only the supplier name, product name, profile, stock and unit, price and currency, lead time and dates. Product attributes, documents and contact details stay private. Keep sensitive information out of visible names and units.
 4. The listing stays active through later published edits, including stock and price changes. Choose **Hide from marketplace → Confirm hiding** to withdraw it from marketplace searches. The product stays published in your workspace.
 
+### Import stock from your inventory system
+
+If the operator has connected your inventory system, **Supplier → Add multiple** shows **Import from inventory**. It reads the products your inventory key allows and adds them as unsaved rows. Each row shows the stock on hand at the time of the read. Add a price to each row, then review and publish it as usual. Products already in your list or catalogue are skipped, so you can import again safely. Stock in the source does not account for open orders or reservations.
+
+The operator sets `INVENTORY_MCP_URL`, `INVENTORY_MCP_KEY` (from Secret Manager), `INVENTORY_MCP_WORKSPACE`, `INVENTORY_MCP_SUPPLIER` and optionally `INVENTORY_MCP_NAME`. Give Samanvaya a key that can read only the products you want to offer. See [contracts](contracts/README.md#inventory-import-over-mcp).
+
 ### Share a private workspace only if needed
 
 Use membership when a partner needs access to a private catalogue. Marketplace discovery requires no invitation.

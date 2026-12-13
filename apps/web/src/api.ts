@@ -4,6 +4,8 @@ import {initializeAuth, browserSessionPersistence, type Auth} from 'firebase/aut
 export type Session = {
   uid:string; email:string; workspace_id:string; workspace_name:string; roles:string[];
   supplier_ids:string[]; voice:boolean; extraction:boolean
+  // The supplier ID with a configured inventory connection in this workspace, or empty.
+  inventory_supplier?:string
 }
 let auth: Auth | undefined
 let local = false

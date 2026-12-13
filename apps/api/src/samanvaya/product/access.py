@@ -82,7 +82,7 @@ def budget(ctx, kind):
     if local_mode():
         return
     # Project-wide counters prevent new workspaces from multiplying paid limits.
-    maximum = {"text":100, "extract":30, "write":1000}[kind]
+    maximum = {"text":100, "extract":30, "write":1000, "inventory":500}[kind]
     maximum = int(os.getenv(f"MAX_DAILY_{kind.upper()}", str(maximum)))
     today = datetime.now(timezone.utc).date().isoformat()
     def consume(tx):
@@ -102,6 +102,8 @@ def configuration():
 
 @router.get("/me")
 def me(workspace: str = Query(""), user=Depends(principal)):
+    from .inventory_mcp import connected_suppliers
+
     uid = user["uid"]
     wid = workspace or personal(uid)
     ctx = member_context(wid, uid)
@@ -109,7 +111,8 @@ def me(workspace: str = Query(""), user=Depends(principal)):
     return {"uid":uid, "email":user["email"], "workspace_id":wid,
             "workspace_name":profile.get("name","My workspace" if wid == personal(uid) else "Shared workspace"),
             "roles":sorted(ctx.roles), "supplier_ids":sorted(ctx.supplier_ids),
-            "voice":bool(os.getenv("LIVE_MODEL")), "extraction":bool(os.getenv("TEXT_MODEL"))}
+            "voice":bool(os.getenv("LIVE_MODEL")), "extraction":bool(os.getenv("TEXT_MODEL")),
+            "inventory_suppliers":connected_suppliers(ctx)}
 
 
 class Profile(BaseModel):

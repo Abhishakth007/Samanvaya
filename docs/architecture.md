@@ -43,7 +43,7 @@ An offer belongs to its supplier in one workspace. Publishing a new offer makes 
 
 The intended manager coordinates supplier search, evidence checks and alternatives. A separate document operation produces extraction drafts only when explicitly invoked. These are logical tasks within the service, not separate cloud deployments.
 
-Python coordinates tasks within each run. The Google Gen AI SDK connects to Gemini for language, document and live audio capabilities. ADK and MCP remain optional extensions. Deterministic application code checks quantities, prices, evidence requirements and source versions. Models return proposals, never purchase authorization.
+Python coordinates tasks within each run. The Google Gen AI SDK connects to Gemini for language, document and live audio capabilities. ADK remains an optional extension. The product module reads a supplier's own inventory over MCP as a deterministic data source: application code makes one read-only tool call, validates the result and returns unsaved rows for supplier review. Models do not call MCP tools. Deterministic application code checks quantities, prices, evidence requirements and source versions. Models return proposals, never purchase authorization.
 
 The direct SDK choice and model authority boundary are recorded in [ADR 0001](decisions/0001-gemini-integration-boundary.md).
 

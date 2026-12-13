@@ -36,6 +36,7 @@ All paths in the table start with `/api/v1/workspaces/{workspace_id}`. For sourc
 | `POST /approvals` | Run ID and offer ID. Server binds current versions | Review ID, payload hash, expiry; no action yet |
 | `POST /approvals/{id}/confirm` | Payload hash, explicit approval and idempotency key | Atomic version check + one saved draft, or 409/410; never send or reserve |
 | `GET /drafts` | Allowed workspace | Drafts with stale/current status and their source snapshot |
+| `GET /inventory?supplier_id=` | Supplier bound to the configured inventory connection | Unsaved review rows read from the supplier's inventory MCP server. 404 for any other workspace or supplier. 503 with a fixed message when the source fails. Nothing is saved. |
 
 Use JSON error bodies with `error.code`, `error.message`, `error.request_id`. Use 401 for missing/invalid login, 403 for insufficient membership, 404 for an inaccessible individual record, 409 for stale versions, 410 for expired approval, 422 for invalid fields, 429 for limits and 503 for a temporary dependency failure. Do not leak private record names in errors.
 
@@ -75,6 +76,21 @@ Signed-in, verified buyers automatically search both sources through `GET /catal
 The marketplace business fields are limited to `supplier_name`, `product_name`, `profile_id`, `profile_version`, `quantity`, `unit`, `price_minor`, `currency`, `lead_days`, `observed_at`, `published_at` and `expires_at`. Never expose the source workspace, private identifiers, product attributes, contact details, documents or linked evidence. Empty attribute and evidence containers convey no private data. A marketplace listing alone cannot satisfy required evidence.
 
 Use the selected proposal’s exact offer ID and run ID for review in the buyer’s workspace. Recheck the current listing and revision before saving an approved draft. A changed or withdrawn listing requires a fresh search.
+
+## Inventory import over MCP
+
+The operator binds one inventory connection to one workspace and supplier with `INVENTORY_MCP_URL`, `INVENTORY_MCP_KEY`, `INVENTORY_MCP_WORKSPACE`, `INVENTORY_MCP_SUPPLIER` and an optional display name in `INVENTORY_MCP_NAME`. The URL must use HTTPS, or HTTP to this machine. Keep the key in Secret Manager, never in the browser, a client bundle or the repository. `GET /me` returns `inventory_supplier` only to a caller who may use the connection.
+
+The server sends `initialize`, `notifications/initialized` and one `tools/call` of `search_inventory` with `limit: 200`, using MCP revision 2025-11-25 over Streamable HTTP. It follows no redirects, reads at most 2 MB and stops after 15 seconds. Application code chooses the tool and arguments. No model sees the response.
+
+The response is untrusted data. Each item must have a one-line SKU, name and unit, plus a finite non-negative decimal quantity with up to 18 whole digits and 9 decimal places. Other items are skipped and counted. Location, reorder level, costs, listing flags and tool error text are never returned.
+
+```json
+{"source":{"name":"Whitefield inventory","host":"example.test","read_at":"2026-12-13T10:00:00+00:00","total":2,"skipped":0,"stock_basis":"On hand in the source system. Open orders and reservations are not deducted."},
+ "items":[{"sku":"YRN-C30","product_name":"Carded ring-spun yarn Ne 30/1","quantity":"1250.5","unit":"kg"}]}
+```
+
+The client turns each item into an unsaved batch row with `observed_at` set to `read_at` and the private attributes `inventory_sku` and `inventory_source`. The source has no selling price, so each row needs one before the supplier can select it. Rows whose `inventory_sku` is already in the batch or the published catalogue are skipped. Publication uses the normal draft and publish routes.
 
 ## Python interfaces
 

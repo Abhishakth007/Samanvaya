@@ -1,6 +1,6 @@
 import type { SupplierBatchEvent } from './Voice';
 import type { Session } from './api';
-import { digest, evidenceChanged, message, productInput, profiles, startEdit,
+import { digest, evidenceChanged, localTime, message, productInput, profiles, startEdit,
   type Draft, type Edit, type Evidence, type Offer, type Product } from './supplierCatalogue';
 import { applyListing, listingLabels, type Listing, type ListingField } from './supplierListing';
 
@@ -48,6 +48,34 @@ export function voiceRows(event: SupplierBatchEvent, supplierId: string, first?:
     rows.unshift(reviewRow(first.value, supplierId));
   }
   return rows;
+}
+
+export type InventoryRead = {
+  source: { name: string; host: string; read_at: string; total: number; skipped: number; stock_basis: string };
+  items: { sku: string; product_name: string; quantity: string; unit: string }[];
+};
+
+// Inventory rows record their source item, so a second read does not add the same product again.
+const inventorySku = 'inventory_sku';
+export function inventoryRows(read: InventoryRead, supplierId: string, name: string, current: BatchRow[], offers: Offer[]) {
+  const taken = new Set([
+    ...current.map(row => row.edit.rows.find(pair => pair.key === inventorySku)?.value),
+    ...offers.map(offer => offer.attributes[inventorySku]),
+  ].filter((sku): sku is string => !!sku).map(sku => sku.toLowerCase()));
+  const rows: BatchRow[] = [];
+  let existing = 0;
+  for (const item of read.items) {
+    if (taken.has(item.sku.toLowerCase())) { existing++; continue; }
+    taken.add(item.sku.toLowerCase());
+    const edit: Edit = {
+      ...startEdit(name), product_name: item.product_name, quantity: item.quantity, unit: item.unit,
+      price: '', observed_at: localTime(read.source.read_at),
+      rows: [{ key: inventorySku, value: item.sku }, { key: 'inventory_source', value: read.source.name }],
+    };
+    // The source has no selling price, so every row waits for one.
+    rows.push(reviewRow(edit, supplierId, name.trim() ? ['price'] : ['price', 'supplier_name']));
+  }
+  return { rows, existing };
 }
 
 function productSignature(product: Product) {

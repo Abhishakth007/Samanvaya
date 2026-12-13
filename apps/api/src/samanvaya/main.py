@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as WebError
-from .product import access, supplier, sourcing
+from .product import access, inventory_mcp, supplier, sourcing
 from .intelligence import live
 from fastapi.staticfiles import StaticFiles
 
@@ -57,7 +57,7 @@ def create_app(web_dist: Path | None = None) -> FastAPI:
         })
         return response
 
-    for module in (access, supplier, sourcing, live):
+    for module in (access, supplier, inventory_mcp, sourcing, live):
         application.include_router(module.router)
 
     if (dist / "assets").is_dir():
