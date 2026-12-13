@@ -22,6 +22,49 @@ _PRIVATE_LOCATION = re.compile(
     r"warehouse|plot|pincode|private|secret)\b|[a-z]{2,}\.[a-z]{2,}", re.I,
 )
 
+# Only emit fixed labels. Supplier text can include names, contact details,
+# certificate numbers or instructions, even under a certification key.
+_CERTIFICATIONS = {
+    label.casefold(): label for label in (
+        "ISO 9001", "ISO 9001:2015", "ISO 14001", "ISO 22000", "ISO 27001",
+        "ISO/IEC 27001", "ISO 45001", "ISO 13485", "IATF 16949", "FSSC 22000",
+        "FSSAI", "FSSAI Form C", "GST", "GST REG-06", "AGMARK", "HACCP", "GMP",
+        "BIS", "ISI", "CE", "RoHS",
+        "GOTS", "OEKO-TEX", "OEKO-TEX STANDARD 100", "GRS", "FSC", "PEFC",
+        "India Organic", "USDA Organic", "Fairtrade", "Halal", "Kosher",
+    )
+}
+_CLAIM_KEYS = {"certified", "certifications", "upload_ready", "certification_status"}
+CLAIM_NOTICE = "Supplier certification claims are unverified and do not count as evidence."
+
+
+def product_attributes(attrs: dict) -> dict:
+    """Keep self-reports out of product matching, including on legacy records."""
+    return {k: v for k, v in attrs.items() if k.strip().casefold() not in _CLAIM_KEYS}
+
+
+def buyer_attributes(attrs: dict, *, public: bool = True) -> dict:
+    if public:
+        result = {k: v for k, v in public_attributes(attrs).items() if not _PRIVATE_LOCATION.search(v)}
+    else:
+        result = product_attributes(attrs)
+    certified = attrs.get("certified")
+    if not isinstance(certified, str) or certified.strip().lower() not in ("yes", "no"):
+        return result
+    result["certified"] = certified.strip().lower()
+    result["certification_status"] = "unverified"
+    if result["certified"] == "yes":
+        raw = attrs.get("certifications")
+        if isinstance(raw, str):
+            labels = dict.fromkeys(label for part in raw.split(",")
+                                   if (label := _CERTIFICATIONS.get(part.strip().casefold())))
+            if labels:
+                result["certifications"] = ", ".join(labels)
+        ready = attrs.get("upload_ready")
+        if isinstance(ready, str) and ready.strip().lower() in ("yes", "no"):
+            result["upload_ready"] = ready.strip().lower()
+    return result
+
 
 def _facts(source: dict) -> dict | None:
     """Apply the same public boundary on index writes and historical reads."""
@@ -32,10 +75,9 @@ def _facts(source: dict) -> dict | None:
         *attrs.keys(), *attrs.values(),
     )):
         return None
-    delivery = public_attributes(attrs)
     return {
         **{k: source.get(k) for k in PUBLIC_FIELDS},
-        "attributes": {k: v for k, v in delivery.items() if not _PRIVATE_LOCATION.search(v)},
+        "attributes": buyer_attributes(attrs),
     }
 
 

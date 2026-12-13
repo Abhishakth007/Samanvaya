@@ -1,0 +1,24 @@
+steps:
+  - id: build-scanner
+    name: gcr.io/cloud-builders/docker@sha256:4af50b51722e82fc3455448de14935a8d9086d4df84260c51cc9ff98f3b4f72d
+    env: ['DOCKER_BUILDKIT=1']
+    args:
+      - build
+      - --platform=linux/amd64
+      - --no-cache
+      - --tag=asia-south1-docker.pkg.dev/$PROJECT_ID/samanvaya/scanner:$BUILD_ID
+      - .
+  - id: offline-engine-check
+    name: gcr.io/cloud-builders/docker@sha256:4af50b51722e82fc3455448de14935a8d9086d4df84260c51cc9ff98f3b4f72d
+    args:
+      - run
+      - --rm
+      - --network=none
+      - --cap-drop=ALL
+      - asia-south1-docker.pkg.dev/$PROJECT_ID/samanvaya/scanner:$BUILD_ID
+      - --check
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 900s
+images:
+  - asia-south1-docker.pkg.dev/$PROJECT_ID/samanvaya/scanner:$BUILD_ID

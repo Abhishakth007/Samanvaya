@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!clamd.conf
+!scanner.py
+!cloudbuild.yaml
+!.dockerignore

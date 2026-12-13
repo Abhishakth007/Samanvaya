@@ -1,10 +1,10 @@
-import { deliveryLabels, profiles, type Edit, type Profile } from './supplierCatalogue';
+import { certificationLabels, deliveryLabels, profiles, type Edit, type Profile } from './supplierCatalogue';
 import type { SupplierDraftEvent } from './Voice';
 
 export const listingLabels = {
   supplier_name: 'Supplier name', product_name: 'Product name', quantity: 'Available stock',
   unit: 'Unit', price: 'Price per unit', currency: 'Currency', profile_id: 'Business profile',
-  lead_days: 'Local lead time', expires_at: 'Expiry', ...deliveryLabels,
+  lead_days: 'Local lead time', expires_at: 'Expiry', ...deliveryLabels, ...certificationLabels,
 };
 export type ListingField = keyof typeof listingLabels;
 export type Listing = {
@@ -20,6 +20,7 @@ export function manualChanges(listing: Listing, patch: Partial<Edit>): Listing {
   // A voice correction must not hide a route the supplier is editing by hand.
   if (manual.interstate_days) manual.interstate = true;
   if (manual.international_days || manual.export_countries) manual.international = true;
+  if (manual.certifications || manual.upload_ready) manual.certified = true;
   return { ...listing, manual };
 }
 
@@ -44,7 +45,8 @@ export function applyListing(value: Edit, manual: Listing['manual'], event: Supp
     const raw = spoken[key];
     const text = typeof raw === 'string' ? raw.trim() : baseline?.[key] ?? '';
     if (key === 'profile_id') next.profile_id = Object.hasOwn(profiles, text) ? text as Profile : 'general';
-    else if (key === 'international' || key === 'interstate') next[key] = text.toLowerCase();
+    else if (key === 'international' || key === 'interstate' || key === 'certified' || key === 'upload_ready')
+      next[key] = text.toLowerCase();
     else next[key] = text;
   }
   // Never revive old estimates after a decline or a request to reconfirm timing.
@@ -55,12 +57,24 @@ export function applyListing(value: Edit, manual: Listing['manual'], event: Supp
     if (route === 'international' && !manual.export_countries &&
         (declined || event.missing.includes('export_countries'))) next.export_countries = '';
   }
+  for (const key of ['certifications', 'upload_ready'] as const) {
+    if (!manual[key] && (next.certified === 'no' || event.missing.includes(key))) next[key] = '';
+  }
   return next;
 }
 
 export function listingGaps(value: Edit) {
   return fields.filter(key => key !== 'profile_id' && key !== 'expires_at' &&
-    !Object.hasOwn(deliveryLabels, key) && !value[key].trim());
+    !Object.hasOwn(deliveryLabels, key) && !Object.hasOwn(certificationLabels, key) && !value[key].trim());
+}
+
+export function certificationQuestion(value: Edit) {
+  if (!value.certified) return 'Does this product have any certifications?';
+  if (value.certified === 'yes') {
+    if (!value.certifications.trim()) return 'Which certifications does it have?';
+    if (!value.upload_ready) return 'Are you willing to upload a certificate?';
+  }
+  return '';
 }
 
 export function deliveryQuestion(value: Edit) {

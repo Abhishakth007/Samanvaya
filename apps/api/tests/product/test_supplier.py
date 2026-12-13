@@ -24,6 +24,7 @@ PRODUCT = {
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.setattr(supplier.malware, "require_clean", lambda data: None)
     monkeypatch.setenv("SAMANVAYA_LOCAL", "1")
     monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.delenv("TEXT_MODEL", raising=False)
@@ -305,3 +306,46 @@ def test_invalid_model_provenance_is_rejected(client, monkeypatch, invalid):
     assert client.post(ROOT + "/extractions", json=body).status_code == 503
     assert store.list("local", "extractions")[0]["status"] == "failed"
     assert client.get(ROOT + "/files").json() == [file]
+
+
+@pytest.mark.parametrize(("status", "expected"), [
+    ("not_certificate", 422), ("unavailable", 503), ("verified", 503),
+    ("mismatch", 200), ("reference_match", 200), ("unsupported", 200),
+])
+def test_certificate_check_is_private_and_never_auto_publishes(client, monkeypatch, status, expected):
+    calls = []
+
+    async def inspect(data, mime, pages, supplier_name):
+        calls.append((data, mime, pages, supplier_name))
+        return dict(status=status, reference="Form C", findings=["Unverified"],
+                    fields={"identifier": "private"}, pages=[1], checked_at="2026-12-12T10:00:00Z")
+
+    monkeypatch.setattr("samanvaya.intelligence.certificates.check_certificate", inspect)
+    data = _image()
+    response = _upload(client, data, purpose="certificate", claimed_supplier="Example")
+    assert calls == [(data, "image/png", 1, "Example")]
+    assert response.status_code == expected
+    if expected != 200:
+        assert not store.list("local", "files")
+        return
+    file = response.json()
+    assert file["status"] == "uploaded" and file["scan_status"] == "clean"
+    assert file["certificate_check"]["status"] == status
+    if status == "mismatch":
+        assert client.post(ROOT + "/extractions", json={
+            "file_id": file["file_id"], "profile_version": 1, "manual": True,
+        }).status_code == 422
+        return
+    _post(client, *_review(_extract(client, file)))
+    _as(client, "buyer")
+    assert client.get(ROOT + "/files").json()[0]["certificate_check"] is None
+
+
+def test_failed_scan_stops_before_processing_and_storage(client, monkeypatch):
+    def reject(data):
+        raise HTTPException(503, "Blocked")
+
+    monkeypatch.setattr(supplier.malware, "require_clean", reject)
+    monkeypatch.setattr(supplier, "validate_file", lambda *args: pytest.fail("Parsed unchecked bytes"))
+    assert _upload(client, purpose="certificate").status_code == 503
+    assert not store.list("local", "files")

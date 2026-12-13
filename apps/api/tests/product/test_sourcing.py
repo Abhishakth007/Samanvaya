@@ -392,7 +392,8 @@ def test_self_supply_is_never_returned_or_approved(client):
     assert client.get(BASE + "/drafts").json() == []
 
 
-def test_published_supplier_records_through_draft_history(client):
+def test_published_supplier_records_through_draft_history(client, monkeypatch):
+    monkeypatch.setattr("samanvaya.product.malware.require_clean", lambda data: None)
     pdf = PdfWriter()
     pdf.add_blank_page(width=200, height=200)
     data = BytesIO()

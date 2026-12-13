@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { CatalogueResults, filterCatalogue, OfferInfo, type Offer } from './Buyer';
+import { CatalogueResults, filterCatalogue, OfferInfo, VerificationFilter, type Offer } from './Buyer';
+import { requestEvidence } from './basketRequests';
 import type { CatalogueMatch } from './Voice';
 import type { Session } from './api';
 
@@ -21,6 +22,37 @@ const global: Offer = {
 const now = Date.parse('2026-12-13T00:00:00Z');
 
 describe('Buyer marketplace', () => {
+  it('labels supplier claims and suppresses arbitrary certification text on every buyer card', () => {
+    const attributes = { certified: 'yes', certifications: 'ISO 9001, private@example.test, GOTS, ISO 9001 John',
+      upload_ready: 'yes', certification_status: 'verified', certificate_verified: 'true' };
+    for (const row of [local, global]) {
+      const offer = { ...row, attributes };
+      for (const html of [
+        renderToStaticMarkup(<OfferInfo session={session} offer={offer} expanded historical />),
+        renderToStaticMarkup(<CatalogueResults lookup={{ type: 'catalogue', product: 'Rice', summary: '',
+          offers: [{ ...offer, evidence_count: 0 }] }} />),
+      ]) {
+        expect(html).toContain('Certification · Unverified');
+        expect(html).toContain('Supplier claim · ISO 9001, GOTS');
+        expect(html).toContain('Willing to upload · yes');
+        expect(html).not.toMatch(/John|private@example|certificate_verified|certification_status/);
+      }
+    }
+  });
+
+  it('requests issuer verification explicitly and never trusts an offer flag for filtering', () => {
+    const html = renderToStaticMarkup(<VerificationFilter checked change={() => {}} />);
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain('Require verified certification');
+    expect(requestEvidence('', true)).toEqual(['Issuer-verified certificate']);
+    expect(requestEvidence('ISO 9001, ISO 9001', true)).toEqual(['ISO 9001', 'Issuer-verified certificate']);
+    expect(requestEvidence('', false)).toEqual([]);
+    const fake = { ...local, attributes: { certified: 'yes', certification_status: 'verified' } };
+    expect(filterCatalogue([fake, global], [], '', 'all', now, true)).toEqual({
+      matches: [], counts: { all: 0, workspace: 0, global: 0 },
+    });
+  });
+
   it('shows stated coverage and the destination estimate separately from local timing', () => {
     const offer: Offer = { ...global, attributes: { ...global.attributes, origin_city: 'Pune',
       origin_country: 'India', interstate: 'yes', interstate_days: '5', international: 'no' },

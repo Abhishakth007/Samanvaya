@@ -270,13 +270,21 @@ def tool(name="lookup_catalogue", call_id="a"):
     ]})
 
 
-def test_conversation_has_only_lookup_search_and_review(server):
+def test_buyer_tools_share_search_fields_and_exclude_commitments(server):
     server.turns = [[RICE, {"output_transcription": {"text": "Hello"}, "turn_complete": True}]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(TALK)
         assert ws.receive_json()["type"] == "ready"
-        names = {d.name for t in server.config.tools for d in t.function_declarations}
-        assert names == {"lookup_catalogue", "search_offers", "review_offer"}
+        tools = {d.name: d.parameters for t in server.config.tools for d in t.function_declarations}
+        assert set(tools) == {"lookup_catalogue", "search_offers", "prepare_basket", "review_offer"}
+        basket = tools["prepare_basket"]
+        assert basket.required == ["items"] and set(basket.properties) == {"items"}
+        items = basket.properties["items"]
+        assert (items.min_items, items.max_items) == (2, 12)
+        assert items.items == tools["search_offers"] and not items.items.required
+        assert items.items.properties["required_evidence"].items.type == types.Type.STRING
+        assert "prepare_basket" in server.config.system_instruction
+        assert "unsent RFQ" in server.config.system_instruction
         assert server.config.output_audio_transcription
         assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json()["text"] == "Hello"
@@ -337,7 +345,9 @@ def test_supplier_session_collects_a_draft_without_buyer_tools(server):
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(SUPPLY)
         assert ws.receive_json()["type"] == "ready"
-        assert [f.name for t in server.config.tools for f in t.function_declarations] == ["fill_listing"]
+        assert {f.name for t in server.config.tools for f in t.function_declarations} == {
+            "fill_listing", "fill_listings", "explain_certification",
+        }
         assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json()["state"] == "started"
         draft = ws.receive_json()
@@ -360,8 +370,8 @@ def test_side_is_checked_before_charging(server, hello, roles):
 
 
 @pytest.mark.parametrize("hello,name", [
-    (SUPPLY, "search_offers"), (TALK, "fill_listing"), (TALK, "approve"),
-    (SUPPLY, "publish_offer"),
+    (SUPPLY, "search_offers"), (TALK, "fill_listing"), (TALK, "approve"), (TALK, "explain_certification"),
+    (SUPPLY, "publish_offer"), (SUPPLY, "prepare_basket"), (TALK, "fill_listings"),
 ])
 def test_unavailable_actions_never_dispatched(server, hello, name):
     server.roles = {"buyer", "supplier"}
@@ -440,7 +450,10 @@ def test_no_early_audio_or_caption_then_recovery(server, hello, decision):
     assert server.checks[1][1] == ""
 
 
-@pytest.mark.parametrize("hello,name", [(TALK, "search_offers"), (SUPPLY, "fill_listing")])
+@pytest.mark.parametrize("hello,name", [
+    (TALK, "search_offers"), (SUPPLY, "fill_listing"),
+    (TALK, "prepare_basket"), (SUPPLY, "fill_listings"),
+])
 def test_denied_tool_never_reaches_queue_or_leaks_followup(server, hello, name):
     server.roles = {"buyer", "supplier"}
     server.decisions = [live_scope.Decision.DENY]
@@ -533,3 +546,69 @@ def test_manager_reports_actual_specialists_after_draft(server):
         "safety", "manager", "listing", "pricing", "delivery"}
     assert events[-1]["agent"] == "manager"
     assert "delivery" in server.responses[0].response["specialist_checks"]
+
+
+@pytest.mark.parametrize("hello,name,key,kind,entries", [
+    (SUPPLY, "fill_listings", "rows", "supplier_batch", [
+        {"product_name": "Rice", "certified": "yes", "certifications": "ISO 9001", "upload_ready": "no"},
+        {"product_name": "Tea", "quantity": "-1"},
+    ]),
+    (TALK, "prepare_basket", "items", "buyer_batch", [
+        {"product": "Rice", "quantity": "3", "unit": "kg", "required_evidence": ["ISO 9001"]},
+        {"product": "Tea"},
+    ]),
+])
+def test_batch_reaches_scope_and_authorized_handler_once(server, hello, name, key, kind, entries):
+    server.roles = {"supplier" if hello == SUPPLY else "buyer"}
+    args = {key: entries}
+    server.turns = [[{"input_transcription": {"text": "Rice and tea", "finished": True}},
+                     types.LiveServerMessage(tool_call={"function_calls": [
+                         {"id": "batch", "name": name, "args": args},
+                     ]})]]
+    events = []
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json({**hello, "activity": True})
+        assert ws.receive_json()["type"] == "ready"
+        while True:
+            event = ws.receive_json()
+            events.append(event)
+            if event["type"] == "tool" and event["state"] == "completed":
+                break
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert server.checks[0][3] == {"tools": [{"name": name, "args": args}]}
+    assert server.calls.count(("auth", "work-1", "test-token")) == 2
+    batch, = [event for event in events if event["type"] == kind]
+    response, = server.responses
+    assert response.name == name and response.response[key] == batch[key]
+    if hello == SUPPLY:
+        assert batch[key][1]["invalid"] == ["quantity"]
+        assert "unverified" in response.response["specialist_checks"]["evidence"]
+    else:
+        assert batch[key] == entries
+        assert "offers" not in response.response
+    assert [e["state"] for e in events if e.get("agent") == "manager"] == ["started", "completed"]
+
+
+@pytest.mark.parametrize("hello,name,args", [
+    (SUPPLY, "fill_listings", {"rows": [{"product_name": "Rice"}]}),
+    (TALK, "prepare_basket", {"items": [{"product": "Rice"}] * 13}),
+])
+def test_bad_batch_size_never_opens_review(server, hello, name, args):
+    server.roles = {"supplier" if hello == SUPPLY else "buyer"}
+    server.turns = [[RICE, types.LiveServerMessage(tool_call={"function_calls": [
+        {"id": "bad", "name": name, "args": args},
+    ]})]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(hello)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
+        assert ws.receive_json()["state"] == "started"
+        assert ws.receive_json()["state"] == "completed"
+        assert ws.receive_json()["type"] == "notice"
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    response, = server.responses
+    assert "2 to 12" in response.response["error"]

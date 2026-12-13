@@ -19,7 +19,10 @@ from starlette.concurrency import run_in_threadpool
 from ..intelligence.service import AgentServiceImpl
 from . import delivery, marketplace, supplier, trade_policy
 from .access import budget, context, own_supply as _own_supply, require_role, personal
-from .evidence_policy import checked_evidence_labels, evidence_label
+from .evidence_policy import (
+    VERIFICATION_UNAVAILABLE, VERIFIED_CERTIFICATE, checked_evidence_labels,
+    evidence_label, requires_verified_certificate, usable_review,
+)
 from .matching import matches_product, product_terms, units_match
 from .ports import DocumentContent, EventDraft, Offer, RequestContext, Requirement, SourcingProposal
 from .store import store
@@ -233,7 +236,7 @@ _OFFER_FIELDS = {
 }
 _FILE_FIELDS = {
     "file_id", "name", "supplier_id", "scope", "reference", "status", "source_revision",
-    "fields", "published_at", "expires_at", "media_type",
+    "fields", "published_at", "expires_at", "media_type", "scan_status",
 }
 _TASK_EVENTS = {
     "task.planned", "task.started", "tool.started", "tool.completed", "task.reported",
@@ -257,6 +260,7 @@ def _evidence(item, file_id, supplier_id, wid):
         item and item.get("workspace_id", wid) == wid and item.get("file_id") == file_id
         and item.get("supplier_id") == supplier_id and item.get("fields")
         and item.get("status") == "published" and item.get("source_revision")
+        and usable_review(item)
     )
 
 
@@ -264,11 +268,17 @@ def _project(data, fields):
     return {key: data[key] for key in fields if key in data}
 
 
+def _product(row):
+    return {**row, "attributes": marketplace.product_attributes(row.get("attributes", {}))}
+
+
 def _buyer_offer(row, route: delivery.Delivery):
     projected = _project(row, _OFFER_FIELDS)
-    if row["offer_id"].startswith("market_"):
+    public = row["offer_id"].startswith("market_")
+    if public:
         projected["marketplace"] = True
-        projected["attributes"] = delivery.public_attributes(row.get("attributes", {}))
+    if public or "attributes" in row:
+        projected["attributes"] = marketplace.buyer_attributes(row.get("attributes", {}), public=public)
     # Preserve the original offer shape for legacy records and bind any resolved
     # estimate into the proposal hash, including for marketplace revalidation.
     if delivery.DELIVERY_KEYS.intersection(projected.get("attributes", {})):
@@ -296,6 +306,8 @@ class SourcingGateway:
         self._authorize(context)
         if requirement != self.requirement:
             raise _changed()
+        if requires_verified_certificate(requirement):
+            return []
         if not self._searched:
             rows = await run_in_threadpool(store.list, self.ctx.workspace_id, "offers")
             rows.extend(await run_in_threadpool(marketplace.discover, self.ctx))
@@ -306,14 +318,14 @@ class SourcingGateway:
                     continue
                 route = delivery.resolve(row, requirement["destination"])
                 if route.status == "unsupported":
-                    if matches_product(row, terms):
+                    if matches_product(_product(row), terms):
                         self.excluded_routes += 1
                     continue
                 self.offers[row["offer_id"]] = _buyer_offer(row, route)
             self._searched = True
         # Only the ranking tool's working copy uses the destination estimate in
         # its lead-time slot. Keep the supplier's local lead_days on the record.
-        candidates = deepcopy(list(self.offers.values()))
+        candidates = deepcopy([_product(row) for row in self.offers.values()])
         for offer in candidates:
             if offer.get("delivery_days") is not None:
                 offer["lead_days"] = offer["delivery_days"]
@@ -332,12 +344,16 @@ class SourcingGateway:
             if not any(_evidence(item, file_id, sid, self.ctx.workspace_id) for sid in suppliers):
                 raise HTTPException(404, "Evidence not found.")
             self.evidence[file_id] = _project(item, _FILE_FIELDS)
+            if item.get("certificate_check") is not None:
+                # Never send specialist findings or extracted fields to the ranking tool.
+                self.evidence[file_id]["certificate_check"] = {"status": item["certificate_check"]["status"]}
         return deepcopy(self.evidence[file_id])
 
     async def read_document(self, context: RequestContext, file_id: str) -> DocumentContent:
         item = await self.read_evidence(context, file_id)
         current = await run_in_threadpool(store.get, self.ctx.workspace_id, "files", file_id)
         if (not _evidence(current, file_id, item["supplier_id"], self.ctx.workspace_id)
+                or current.get("scan_status") != "clean"
                 or current["source_revision"] != item["source_revision"]):
             raise _changed()
         data = await run_in_threadpool(store.download, self.ctx.workspace_id, file_id)
@@ -395,9 +411,11 @@ class SourcingGateway:
 
 def _check_terms(req, offer, now):
     """Independently enforce the buyer's constraints on the actual published record."""
+    if requires_verified_certificate(req):
+        raise _changed()
     route = delivery.resolve(offer, req["destination"])
     if (route.status == "unsupported" or supplier._prohibited_offer(offer)
-            or not matches_product(offer, product_terms(req["product_query"]))):
+            or not matches_product(_product(offer), product_terms(req["product_query"]))):
         raise _changed()
     lead = route.days if route.days is not None else offer.get("lead_days")
     price = offer["price_minor"]
@@ -507,8 +525,13 @@ def _finish(ctx, gateway, proposal: SourcingProposal):
         "source_versions": dict(proposal["source_versions"]),
     }
     offers = [gateway.offers[key] for key in ids]
+    if requires_verified_certificate(req):
+        result["public_summary"] = VERIFICATION_UNAVAILABLE
+        result["unresolved_fields"] = [VERIFIED_CERTIFICATE]
     result["public_summary"] += gateway._route_summary()
     if offers:
+        if any("certification_status" in o.get("attributes", {}) for o in offers):
+            result["public_summary"] += " " + marketplace.CLAIM_NOTICE
         first = delivery.resolve(offers[0], req["destination"])
         result["public_summary"] += " " + first.summary()
         if first.days is not None and any(o.get("delivery_days") is None for o in offers):

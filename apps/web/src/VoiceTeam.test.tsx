@@ -28,8 +28,25 @@ describe('Conversation agent team', () => {
     }
     expect(buyer).toContain('where should it arrive');
     expect(supplier).toContain('city, state and country');
+    expect(buyer + supplier).not.toContain('up to 12 products');
+    const basket = renderToStaticMarkup(<Voice {...props} unit="kg" onApply={vi.fn()} onEvent={vi.fn()}
+      onBuyerBatch={vi.fn()} />);
+    const listings = renderToStaticMarkup(<SupplierVoice {...props} onDraft={vi.fn()} onSupplierBatch={vi.fn()} />);
+    expect(basket).toContain('unsent quote request separately');
+    expect(listings).toContain('select which drafts to publish');
+    expect(basket + listings).not.toMatch(/Running|Completed|History/);
     expect(renderToStaticMarkup(<Voice {...props} session={{ ...props.session, voice: false }}
       unit="kg" onApply={vi.fn()} onEvent={vi.fn()} />)).not.toContain('Agent activity');
+  });
+
+  it('shows real batch activity and keeps blocked checks visible', () => {
+    for (const tool of ['prepare_basket', 'fill_listings']) {
+      const html = panel([event('manager', 'started', tool), event('safety', 'blocked', tool)]);
+      expect(html).toContain(tool);
+      expect(html).toContain('Safety · Blocked');
+      expect(html).toContain('role="status"');
+      expect(html).not.toContain('Completed');
+    }
   });
 
   it('pairs terminal events by agent and command, one start at a time', () => {

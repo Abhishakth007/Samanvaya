@@ -4,7 +4,6 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from hashlib import sha256
-from io import BytesIO
 from pathlib import PureWindowsPath
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -13,15 +12,15 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from google.api_core.exceptions import PreconditionFailed
-from PIL import Image
 from pydantic import (
     AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
     field_validator, model_validator,
 )
-from pypdf import PdfReader
 
 from ..intelligence.service import AgentServiceImpl
-from . import marketplace, trade_policy
+from . import malware, marketplace, trade_policy
+from .certification import checked_certifications
+from .upload_safety import validate_file
 from .access import budget, context, own_supply, require_role
 from .delivery import DELIVERY_KEYS, public_attributes
 from .evidence_policy import checked_evidence_labels
@@ -31,7 +30,6 @@ from .store import store
 router = APIRouter(prefix="/api/v1/workspaces/{wid}")
 
 MAX_BYTES = 5 * 1024 * 1024
-MAX_PDF_PAGES = 5
 MEDIA_TYPES = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 
 ORIGIN_FIELDS = ("origin_city", "origin_state", "origin_country")
@@ -89,7 +87,7 @@ def _prohibited_offer(offer: dict) -> bool:
 def _checked_offer(offer: dict) -> dict:
     if _prohibited_offer(offer):
         raise HTTPException(422, trade_policy.REFUSAL)
-    return {**offer, "attributes": _check_delivery(offer["attributes"])}
+    return {**offer, "attributes": checked_certifications(_check_delivery(offer["attributes"]))}
 
 
 def _field_name(key: str) -> str:
@@ -180,7 +178,19 @@ class Visibility(Input):
     expected_revision: Label
 
 
+class CertificateCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["reference_match", "mismatch", "unsupported", "not_certificate", "unavailable"]
+    reference: str
+    findings: list[str]
+    fields: dict[str, str]
+    pages: list[int]
+    checked_at: str
+
+
 class FileMetadata(BaseModel):
+    scan_status: Literal["clean", "pending"] = "pending"
+    certificate_check: CertificateCheck | None = None
     file_id: str
     name: str
     supplier_id: str
@@ -286,7 +296,9 @@ def catalogue(ctx: RequestContext = Depends(context), sourcing: bool = False):
     if sourcing:
         require_role(ctx, "buyer")
     rows = [
-        offer for offer in store.list(ctx.workspace_id, "offers")
+        offer if not sourcing and "supplier" in ctx.roles and offer["supplier_id"] in ctx.supplier_ids
+        else {**offer, "attributes": marketplace.buyer_attributes(offer.get("attributes", {}), public=False)}
+        for offer in store.list(ctx.workspace_id, "offers")
         if offer.get("published_at") and offer.get("source_revision")
         and offer.get("status", "published") == "published"
         and _visible(ctx, offer, published=True)
@@ -427,28 +439,8 @@ def _inspect_file(file: UploadFile) -> tuple[str, str, bytes, int]:
     data = file.file.read(MAX_BYTES + 1)
     if not data or len(data) > MAX_BYTES:
         raise HTTPException(422, "Choose a nonempty file up to 5 MB.")
-    try:
-        if media_type == "application/pdf":
-            pdf = PdfReader(BytesIO(data), strict=True)
-            if pdf.is_encrypted:
-                raise ValueError
-            pages = len(pdf.pages)
-            if not 1 <= pages <= MAX_PDF_PAGES:
-                raise ValueError
-        else:
-            pages = 1
-            image_format = "PNG" if media_type == "image/png" else "JPEG"
-            with Image.open(BytesIO(data), formats=[image_format]) as image:
-                if image.width * image.height > 20_000_000 or getattr(image, "is_animated", False):
-                    raise ValueError
-                image.verify()
-            # verify() checks container structure. Decode once to catch truncated images.
-            with Image.open(BytesIO(data), formats=[image_format]) as image:
-                image.load()
-    except Exception as exc:
-        raise HTTPException(
-            422, f"Use a valid single image up to 20 MP or an unlocked PDF of 1–{MAX_PDF_PAGES} pages."
-        ) from exc
+    malware.require_clean(data)
+    pages = validate_file(name, media_type, data)
     return name, media_type, data, pages
 
 
@@ -457,6 +449,8 @@ def upload(
     file: UploadFile, supplier_id: Annotated[Label, Form()], scope: Annotated[Scope, Form()],
     reference: Annotated[Label, Form()], ctx: RequestContext = Depends(context),
     idempotency_key: Annotated[RetryKey | None, Form()] = None,
+    purpose: Annotated[Literal["evidence", "certificate"], Form()] = "evidence",
+    claimed_supplier: Annotated[str, Form(max_length=200)] = "",
 ):
     require_role(ctx, "supplier")
     if supplier_id not in ctx.supplier_ids:
@@ -467,6 +461,9 @@ def upload(
     checksum = sha256(data).hexdigest()
     key = _operation(ctx, "upload", idempotency_key)
     fingerprint = _digest([supplier_id, scope, reference, name, media_type, checksum])
+
+    if purpose == "certificate":
+        fingerprint = _digest([fingerprint, purpose, claimed_supplier])
 
     # Bind the key to the bytes before leaving the transaction for private Storage.
     # A crashed worker can resume at the same object without creating another file.
@@ -482,7 +479,24 @@ def upload(
         existing = store.get(ctx.workspace_id, "files", file_id)
         if existing:
             return _owned(ctx, existing)
+    check = None
+    if purpose == "certificate":
+        from ..intelligence.certificates import check_certificate
+        budget(ctx, "extract")
+        try:
+            report = asyncio.run(check_certificate(data, media_type, pages, claimed_supplier.strip()))
+            check = CertificateCheck.model_validate(report)
+            if any(page < 1 or page > pages for page in check.pages):
+                raise ValueError("Unknown page")
+        except Exception:
+            raise HTTPException(503, "The certificate check could not finish. Please retry.") from None
+        if check.status == "not_certificate":
+            raise HTTPException(422, "This does not look like a readable certificate. Upload the complete original.")
+        if check.status == "unavailable":
+            raise HTTPException(503, "The certificate check could not finish. Please retry.")
     record = {
+        "purpose": purpose, "scan_status": "clean", "scanned_at": _now(),
+        "certificate_check": check.model_dump() if check else None,
         "file_id": file_id, "name": name, "supplier_id": supplier_id, "scope": scope,
         "reference": reference, "status": "uploaded", "source_revision": revision, "fields": {},
         "media_type": media_type, "pages": pages, "sha256": checksum, "received_at": _now(),
@@ -510,7 +524,9 @@ def upload(
 def files(ctx: RequestContext = Depends(context)):
     _reader(ctx)
     return [
-        file for file in store.list(ctx.workspace_id, "files")
+        file if "supplier" in ctx.roles and file["supplier_id"] in ctx.supplier_ids
+        else {**file, "certificate_check": None}
+        for file in store.list(ctx.workspace_id, "files")
         if _visible(ctx, file, published=file["status"] == "published")
     ]
 
@@ -519,6 +535,11 @@ def _read_bytes(wid: str, file: dict) -> bytes:
     data = store.download(wid, file["file_id"])
     if sha256(data).hexdigest() != file["sha256"]:
         raise HTTPException(503, "Document unavailable")
+    # Legacy evidence was not scanned on upload. Never hand its bytes to a
+    # user or document agent until the private scan and format check succeed.
+    if file.get("scan_status") != "clean":
+        malware.require_clean(data)
+        validate_file(file["name"], file["media_type"], data)
     return data
 
 
@@ -556,6 +577,10 @@ async def extract(body: Extract, ctx: RequestContext = Depends(context)):
     require_role(ctx, "supplier")
     wid = ctx.workspace_id
     file = _owned(ctx, await run_in_threadpool(store.get, wid, "files", body.file_id))
+    if file.get("scan_status") != "clean":
+        await run_in_threadpool(_read_bytes, wid, file)
+    if (file.get("certificate_check") or {}).get("status") in ("mismatch", "not_certificate", "unavailable"):
+        raise HTTPException(422, "This certificate needs a corrected original before it can be used.")
     await run_in_threadpool(budget, ctx, "write" if body.manual else "extract")
     extraction_id = uuid4().hex
     source = {
@@ -605,6 +630,8 @@ def publish_extraction(extraction_id: RecordId, body: Review, ctx: RequestContex
         file = tx.get("files", file_id)
         if not file or file["supplier_id"] != draft["supplier_id"]:
             raise HTTPException(404, "File not found")
+        if (file.get("certificate_check") or {}).get("status") in ("mismatch", "not_certificate", "unavailable"):
+            raise HTTPException(422, "The certificate cannot be published. Upload a corrected original.")
         prior = _prior(tx, key, fingerprint)
         if prior and file["source_revision"] == prior["revision"]:
             return file

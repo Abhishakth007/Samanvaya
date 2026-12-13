@@ -34,7 +34,9 @@ def offer(**changes):
     }
 
 
-@pytest.mark.parametrize("name", ["lookup_catalogue", "search_offers", "fill_listing", "review_offer"])
+@pytest.mark.parametrize("name", [
+    "lookup_catalogue", "search_offers", "fill_listing", "review_offer", "fill_listings", "prepare_basket",
+])
 def test_summary_only_is_a_no_op(name):
     result = {"summary": "One supplier"}
     enriched, events = review(name, result)
@@ -128,6 +130,88 @@ def test_real_supplier_draft_keeps_review_and_delivery_questions_separate():
     assert "interstate timing listed" in complete["specialist_checks"]["delivery"]
 
 
+@pytest.mark.parametrize("fields,missing,expected", [
+    ({"certified": "no"}, [], "no certification"),
+    ({"certifications": "Private standard"}, ["certified"], "whether any certifications apply"),
+    ({"certified": "yes"}, ["certifications", "upload_ready"], "certification types"),
+    ({"certified": "yes", "certifications": "Private standard"}, ["upload_ready"], "willingness"),
+    ({"certified": "yes", "certifications": "Private standard", "upload_ready": "yes"}, [], "Willing"),
+    ({"certified": "yes", "certifications": "Private standard", "upload_ready": "no"}, [], "declined"),
+])
+def test_certification_checks_use_only_draft_answers(fields, missing, expected):
+    enriched, events = review("fill_listing", {"fields": fields, "missing": missing})
+    checks = enriched["specialist_checks"]
+    assert expected in checks["listing" if missing else "evidence"]
+    assert "unverified" in checks["evidence"].lower()
+    assert "Private" not in json.dumps([events, checks])
+    assert [e["state"] for e in events if e["agent"] == "evidence"] == ["started", "completed"]
+
+
+def test_draft_batch_reports_gaps_per_specialty_without_using_other_rows_to_fill_them():
+    complete = {
+        "product_name": "Private product", "supplier_name": "Private supplier",
+        "unit": "kg", "quantity": "8", "price": "1.25", "currency": "INR",
+        "origin_city": "Pune", "origin_state": "Maharashtra", "origin_country": "India",
+        "lead_days": "1", "interstate": "yes", "interstate_days": "3", "international": "no",
+        "certified": "yes", "certifications": "Private standard", "upload_ready": "yes",
+    }
+    rows = [
+        {"fields": complete, "missing": [], "summary": "Private summary"},
+        {"fields": {"product_name": "Tea", "certified": "yes", "lead_days": "3"},
+         "missing": ["quantity", "certifications"], "invalid": ["price"], "summary": "Private error"},
+    ]
+    enriched, events = review("fill_listings", {"rows": rows})
+    checks = enriched["specialist_checks"]
+    assert set(checks) == {"listing", "pricing", "delivery", "evidence"}
+    assert "1 of 2" in checks["listing"] and "Unpublished" in checks["listing"]
+    assert "1 of 2" in checks["pricing"] and "1 of 2" in checks["delivery"]
+    assert "1 willing" in checks["evidence"] and "unverified" in checks["evidence"]
+    assert "Private" not in json.dumps([events, checks])
+
+
+def test_basket_checks_report_inputs_only_and_keep_issuer_requirements():
+    items = [
+        {"product": "Private product", "quantity": "1", "unit": "box", "currency": "INR",
+         "budget": "30.25", "destination": "Private city", "deadline": "2999-12-12",
+         "required_evidence": ["Private standard"]},
+        {"product": "Tea", "quantity": "2", "budget": "50", "deadline": "2020-02-30"},
+    ]
+    enriched, events = review("prepare_basket", {"items": items})
+    checks = enriched["specialist_checks"]
+    assert set(checks) == {"catalogue", "delivery", "pricing", "evidence"}
+    assert all("1 of 2" in check for check in checks.values())
+    assert "Private" not in json.dumps([events, checks])
+    assert "offers" not in enriched and "approved" not in json.dumps(checks)
+    items[1]["required_evidence"] = ["Issuer-verified certificate"]
+    enriched, _ = review("prepare_basket", {"items": items})
+    assert "unavailable" in enriched["specialist_checks"]["evidence"]
+
+
+@pytest.mark.parametrize("name,result,checking", [
+    ("fill_listings", {"rows": [{"fields": {"product_name": "Tea"}} for _ in range(12)]},
+     ("_draft_prices", "_draft_delivery")),
+    ("prepare_basket", {"items": [{"product": "Tea"} for _ in range(12)]},
+     ("_basket_products", "_basket_delivery")),
+])
+def test_batch_specialists_overlap_once_per_batch(monkeypatch, name, result, checking):
+    barrier = Barrier(2, timeout=3)
+
+    def overlap(check):
+        def wrapped(batch):
+            barrier.wait()
+            return check(batch)
+        return wrapped
+
+    for check in checking:
+        monkeypatch.setattr(live_activity, check, overlap(getattr(live_activity, check)))
+    enriched, events = review(name, result)
+    checks = enriched["specialist_checks"]
+    assert set(checks) == ({"listing", "pricing", "delivery"} if name == "fill_listings"
+                           else {"catalogue", "delivery", "evidence"})
+    for agent in {"manager", "safety", *checks}:
+        assert [e["state"] for e in events if e["agent"] == agent] == ["started", "completed"]
+
+
 def test_delivery_never_uses_local_lead_as_route_timing():
     attributes = {"interstate": "yes", "interstate_days": "0", "international": "yes",
                   "international_days": "-1", "export_countries": "all"}
@@ -154,11 +238,16 @@ def test_estimates_checked_against_the_specific_route(route, days, expected):
     ("fill_listing", {"fields": {"product_name": "weapons"}}),
     ("lookup_catalogue", {"offers": [offer(product_name="children for sale")]}),
     ("search_offers", {"status": "refused", "error": "Private detail"}),
+    ("fill_listings", {"rows": [{"fields": {"product_name": "Private tea"}},
+                                {"fields": {"product_name": "weapons"}}]}),
+    ("prepare_basket", {"items": [{"product": "Private rice"}, {"required_evidence": ["weapons"]}]}),
+    ("fill_listings", {"status": "refused", "error": "Private detail"}),
+    ("prepare_basket", {"status": "refused", "items": []}),
 ])
 def test_restricted_result_stops_before_commercial_checks(name, result):
     enriched, events = review(name, result)
     assert enriched["status"] == "refused" and enriched["error"] == REFUSAL
-    assert "fields" not in enriched and "offers" not in enriched
+    assert {"fields", "offers", "rows", "items"}.isdisjoint(enriched)
     assert [(e["agent"], e["state"]) for e in events] == [
         ("manager", "started"), ("safety", "started"), ("safety", "blocked"), ("manager", "blocked"),
     ]

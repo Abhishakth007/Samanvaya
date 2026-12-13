@@ -1,7 +1,9 @@
 import { minorUnits } from './money';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, download, events, type Session } from './api';
-import Voice, { type CatalogueMatch, type ConversationEvent } from './Voice';
+import Voice, { type BuyerBatchEvent, type CatalogueMatch, type ConversationEvent } from './Voice';
+import BuyerBasket from './BuyerBasket';
+import { requestEvidence, verifiedCertificate, verificationNotice } from './basketRequests';
 import type { SpeechDraft } from './buyerSpeech';
 import { activityUpdate, conversationUpdate, interruptSearch, matchesRequest, type DeskSearch } from './deskSearch';
 import { amount, budgetInput, evidenceProblem, recoverEdit, type Brief, type Requirement } from './buyerRequest';
@@ -44,8 +46,8 @@ export type Proposal = {
   offers: Offer[];
 };
 type Snapshot = { offer: Offer; requirement: Requirement };
-type Approval = Snapshot & { approval_id: string; payload_hash: string; expires_at: string };
-type Draft = Snapshot & {
+export type Approval = Snapshot & { approval_id: string; payload_hash: string; expires_at: string };
+export type Draft = Snapshot & {
   draft_id: string; created_at: string; stale: boolean; source_versions?: Record<string, string>;
 };
 type Evidence = {
@@ -57,7 +59,17 @@ type Evidence = {
   status: 'uploaded' | 'published';
   source_revision: string;
   fields: Record<string, string>;
+  scan_status?: string;
+  certificate_check?: { status: string } | null;
 };
+
+export function VerificationFilter({ checked, change }: { checked: boolean; change: (checked: boolean) => void }) {
+  return <label style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBlock: 8 }}>
+    <input type="checkbox" checked={checked} onChange={e => change(e.target.checked)}
+      style={{ width: 18, height: 18, minHeight: 18, margin: 0, padding: 0 }} />
+    Require verified certification
+  </label>;
+}
 
 const paths = {
   drafts: 'M5 3h10l4 4v14H5z M14 3v6h5 M9 13h6 M9 17h4',
@@ -114,7 +126,8 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
   const [quantity, setQuantity] = useState(previous?.quantity ?? '');
   const [destination, setDestination] = useState(previous?.destination ?? '');
   const [deadline, setDeadline] = useState(previous?.deadline ?? '');
-  const [evidence, setEvidence] = useState(previous?.required_evidence.join(', ') ?? '');
+  const [verifiedOnly, setVerifiedOnly] = useState(previous?.required_evidence.includes(verifiedCertificate) ?? false);
+  const [evidence, setEvidence] = useState(previous?.required_evidence.filter(item => item !== verifiedCertificate).join(', ') ?? '');
   const [transcript, setTranscript] = useState('');
   const [profile, setProfile] = useState(previous?.profile_id ?? 'general');
   const [unit, setUnit] = useState(previous?.unit ?? 'piece');
@@ -176,7 +189,7 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
     onSubmit({
       product_query: query.trim(), quantity, unit: unit.trim(), profile_id: profile, profile_version: 1,
       destination: read('destination'), deadline: read('deadline'), currency, budget_minor: minor,
-      required_evidence: [...new Set(read('evidence').split(',').map(item => item.trim()).filter(Boolean))],
+      required_evidence: requestEvidence(read('evidence'), verifiedOnly),
     });
   }
 
@@ -229,6 +242,8 @@ function RequestForm({ previous, saving, onSubmit, onCancel, seed, conflict, kee
         <p id="by-evidence-help">Each value must match a supplier-reviewed document type, title, standard,
           certification or certificate ID. Filenames alone don’t qualify. Separate up to 20 values with commas
           (160 characters each). Marketplace listings don’t share evidence documents.</p>
+        <VerificationFilter checked={verifiedOnly} change={setVerifiedOnly} />
+        {verifiedOnly && <p role="status">{verificationNotice}</p>}
       </div>
       {error && <Notice>{error}</Notice>}
       {conflict && previous && <Notice>
@@ -271,6 +286,30 @@ function deliveryLabel(o: Pick<Offer, 'lead_days' | 'delivery_status' | 'deliver
   return leadTime(o.lead_days);
 }
 
+// Match marketplace.py even for workspace catalogue rows and older saved drafts.
+const certificateLabels = new Map([
+  'ISO 9001', 'ISO 9001:2015', 'ISO 14001', 'ISO 22000', 'ISO 27001',
+  'ISO/IEC 27001', 'ISO 45001', 'ISO 13485', 'IATF 16949', 'FSSC 22000',
+  'FSSAI', 'FSSAI Form C', 'GST', 'GST REG-06', 'AGMARK', 'HACCP', 'GMP',
+  'BIS', 'ISI', 'CE', 'RoHS',
+  'GOTS', 'OEKO-TEX', 'OEKO-TEX STANDARD 100', 'GRS', 'FSC', 'PEFC',
+  'India Organic', 'USDA Organic', 'Fairtrade', 'Halal', 'Kosher',
+].map(label => [label.toLowerCase(), label]));
+
+function Certification({ attributes: a }: { attributes?: Offer['attributes'] }) {
+  const certified = a?.certified?.trim().toLowerCase();
+  const types = new Set(a?.certifications?.split(',').map(type =>
+    certificateLabels.get(type.trim().toLowerCase())).filter(Boolean));
+  const ready = a?.upload_ready?.trim().toLowerCase();
+  return <span className="by-coverage">
+    <span>Certification · Unverified</span>
+    {certified === 'yes' ? <>
+      <span>Supplier claim · {types.size ? [...types].join(', ') : 'Type undisclosed'}</span>
+      {(ready === 'yes' || ready === 'no') && <span>Willing to upload · {ready}</span>}
+    </> : <span>{certified === 'no' ? 'Supplier reports none' : 'No declaration'}</span>}
+  </span>;
+}
+
 function Coverage({ attributes: a }: { attributes?: Offer['attributes'] }) {
   if (!a) return null;
   const origin = [a.origin_city, a.origin_state, a.origin_country].filter(Boolean).join(', ');
@@ -298,10 +337,12 @@ const scopes = { all: 'All', workspace: 'Workspace', global: 'Global' };
 type Scope = keyof typeof scopes;
 
 // The server owns visibility and cross-workspace deduplication. Only match visible fields.
-export function filterCatalogue(offers: Offer[], own: string[], query: string, scope: Scope, now = Date.now()) {
+export function filterCatalogue(offers: Offer[], own: string[], query: string, scope: Scope, now = Date.now(), verifiedOnly = false) {
   const words = query.trim().toLowerCase().split(/\s+/);
   const seen = new Set<string>();
   const counts = { all: 0, workspace: 0, global: 0 };
+  // There is no issuer verification source. Supplier fields cannot satisfy this filter.
+  if (verifiedOnly) return { matches: [], counts };
   const matches = offers.filter(o => {
     if (seen.has(o.offer_id) || own.includes(o.supplier_id) ||
       (o.expires_at && !(Date.parse(o.expires_at) > now))) return false;
@@ -320,6 +361,7 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
   const [offers, setOffers] = useState<Offer[]>();
   const [filter, setFilter] = useState('');
   const [scope, setScope] = useState<Scope>('all');
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -334,9 +376,9 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
   }, [session, attempt]);
   useLayoutEffect(() => {
     if (list.current) list.current.scrollTop = 0;
-  }, [filter, scope]);
-  const { matches, counts } = filterCatalogue(offers ?? [], session.supplier_ids, filter, scope);
-  const filtered = !!filter.trim() || scope !== 'all';
+  }, [filter, scope, verifiedOnly]);
+  const { matches, counts } = filterCatalogue(offers ?? [], session.supplier_ids, filter, scope, Date.now(), verifiedOnly);
+  const filtered = verifiedOnly || !!filter.trim() || scope !== 'all';
   return <section className="by-panel by-catalogue" id="by-catalogue" aria-label="Published offers"
     data-testid="buyer-catalogue">
     <div className="by-row">
@@ -354,6 +396,7 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
         {(Object.keys(scopes) as Scope[]).map(key => <button type="button" key={key} aria-pressed={scope === key}
           onClick={() => setScope(key)}>{scopes[key]} <span>{counts[key]}</span></button>)}
       </div>
+      <VerificationFilter checked={verifiedOnly} change={setVerifiedOnly} />
       <div className="by-sr" role="status">{matches.length} matching offers</div>
       <div className="by-list" ref={list}>
         {matches.map(o => <button type="button" className="by-product" key={o.offer_id} onClick={() => select(o)}>
@@ -363,15 +406,16 @@ function Catalogue({ session, select }: { session: Session; select: (offer: Offe
           <span className="by-origin"><OfferSource offer={o} />{o.supplier_name}</span>
           <span className="by-terms">{quantityLabel(o)} available · {leadTime(o.lead_days)} · {o.profile_id}</span>
           <Coverage attributes={o.attributes} />
+          <Certification attributes={o.attributes} />
           <span className="by-product-foot">
             <small>{o.expires_at ? 'Expires ' + dateTime(o.expires_at) : 'Published ' + dateTime(o.published_at)}</small>
             <span>Use in request <Icon name="arrow" /></span>
           </span>
         </button>)}
         {!matches.length && <div className="by-empty">
-          <p>{filtered ? 'No offers match these filters.' : 'No current offers in your workspace or the global marketplace.'}</p>
+          <p>{verifiedOnly ? verificationNotice : filtered ? 'No offers match these filters.' : 'No current offers in your workspace or the global marketplace.'}</p>
           {filtered && <button type="button" className="by-link" onClick={() => {
-            setFilter(''); setScope('all');
+            setFilter(''); setScope('all'); setVerifiedOnly(false);
           }}>Clear filters</button>}
         </div>}
       </div>
@@ -490,9 +534,14 @@ function EvidenceFiles({ session, offer, versions }: {
   }
   return <div className="by-evidence">
     {files ? <>
-      <p>Current supplier records. Authenticity hasn’t been independently verified.</p>
-      {files.map(f => <div key={f.file_id}>
+      <p>Supplier-reviewed records. Authenticity is unverified.</p>
+      {files.map(f => f.scan_status !== 'clean' ||
+        (f.certificate_check && !['reference_match', 'unsupported'].includes(f.certificate_check.status))
+        ? <p key={f.file_id}>File unavailable pending a clean scan or corrected certificate.</p>
+        : <div key={f.file_id}>
         <button className="by-link" disabled={busy} onClick={() => save(f)}><Icon name="download" />{f.name}</button>
+        {f.certificate_check && <p>{f.certificate_check.status === 'reference_match'
+          ? 'Format matches a reference' : 'Format unsupported'} · Authenticity unverified</p>}
         <p>{f.scope} · {f.reference} · Current revision {f.source_revision}</p>
         {versions?.[f.file_id] && versions[f.file_id] !== f.source_revision &&
           <p className="by-stale">This file has changed since the offer was recorded.</p>}
@@ -524,10 +573,13 @@ export function OfferInfo({ session, offer: o, expanded = false, versions = o.ev
       <span>{o.observed_at ? 'Observed ' + dateTime(o.observed_at) : 'Observation date unknown'}</span>
     </div>
     <Coverage attributes={o.attributes} />
+    <Certification attributes={o.attributes} />
     <details className="by-source" open={expanded}>
       <summary>Supplier record · {global ? 'Documents private' : evidence.length ? evidence.length + ' attached' : 'No evidence'}</summary>
       <dl className="by-facts">
-        {!global && Object.entries(o.attributes).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Unknown'}</dd></div>)}
+        {!global && Object.entries(o.attributes)
+          .filter(([key]) => !/certifi|upload[ _-]?ready|verifi|authentic|scan[ _-]?status/i.test(key))
+          .map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Unknown'}</dd></div>)}
         <dt>Profile</dt><dd>{o.profile_id}</dd>
         {!global && <>
           <dt>Offer ID</dt><dd>{o.offer_id}</dd>
@@ -547,7 +599,7 @@ export function OfferInfo({ session, offer: o, expanded = false, versions = o.ev
   </>;
 }
 
-function RequirementInfo({ value: r }: { value: Requirement }) {
+export function RequirementInfo({ value: r }: { value: Requirement }) {
   return <div className="by-brief">
     <strong>{r.product_query}</strong>
     <p>{quantityLabel(r)} · {r.destination} · Due {r.deadline} (UTC)</p>
@@ -609,7 +661,7 @@ function Drafts({ session, close, created }: { session: Session; close: () => vo
   </Modal>;
 }
 
-function Unresolved({ fields }: { fields: string[] }) {
+export function Unresolved({ fields }: { fields: string[] }) {
   return <>
     {!!fields.length && <div className="by-notice"><strong>Still to confirm</strong>
       <div>{fields.map(field => field.replaceAll('_', ' ')).join(' · ')}</div>
@@ -692,6 +744,7 @@ export function CatalogueResults({ lookup, select }: {
         <span>{isGlobal(o) ? 'Documents private' : o.evidence_count ? o.evidence_count + ' attached' : 'No evidence'}</span>
       </div>
       <Coverage attributes={o.attributes} />
+      <Certification attributes={o.attributes} />
       <small>{o.profile_id}{!isGlobal(o) && ' · Supplier revision ' + o.source_revision}</small>
       {select && <button className="by-link" onClick={() => select(o)}>Use in request <Icon name="arrow" /></button>}
     </div>)}
@@ -703,6 +756,9 @@ function Desk({ session }: { session: Session }) {
   const [desk, setDesk] = useState<DeskSearch>({ editing: !session.voice });
   const { phase, requirement, run, proposal, editing, conflict, error, catalogue, review, invalid } = desk;
   const [active, setActive] = useState(false);
+  const [basket, setBasket] = useState<{ id: string; batch?: BuyerBatchEvent }>();
+  // Several voice events can arrive before React renders the new basket.
+  const batchReceived = useRef(false);
   const [browse, setBrowse] = useState(() => session.voice && window.matchMedia('(min-width: 961px)').matches);
   const [unit, setUnit] = useState('piece');
   const [seed, setSeed] = useState<FormSeed>();
@@ -773,7 +829,10 @@ function Desk({ session }: { session: Session }) {
   }, [session.supplier_ids]);
   const onActive = useCallback((value: boolean) => {
     setActive(value);
-    if (value) setBrowse(false);
+    if (value) {
+      batchReceived.current = false;
+      setBrowse(false);
+    }
     if (!value) setDesk(interruptSearch);
   }, []);
 
@@ -842,7 +901,7 @@ function Desk({ session }: { session: Session }) {
   }
 
   // Both the tool and the button queue a review. Disabling Voice releases
-  // capture first. The only call to /confirm remains in Review's click handler.
+  // capture first. The single-offer confirmation requires a click in Review.
   useEffect(() => {
     if (!review || !proposal || active || approval) return;
     if (invalid) {
@@ -898,14 +957,16 @@ function Desk({ session }: { session: Session }) {
           {session.supplier_ids.length > 0 && ' Your own listings are excluded.'}</p>
       </div>
       <div className="by-buttons">
-        {(requirement || catalogue) && !active &&
+        {!basket && !active && <button className="by-secondary" disabled={locked}
+          onClick={() => setBasket({ id: crypto.randomUUID() })}><Icon name="plus" />Compare products</button>}
+        {!basket && (requirement || catalogue) && !active &&
           <button className="by-link" disabled={locked} onClick={startOver}><Icon name="plus" />New request</button>}
         <button ref={draftsButton} className="by-secondary" data-testid="open-drafts" disabled={!!review || active}
           onClick={e => openDrafts(e.currentTarget)}><Icon name="drafts" />Saved drafts</button>
       </div>
     </div>
-    <div ref={layout} className="by-layout">
-      {(running || latest || proposal || error) && <div className="by-progress" data-testid="mobile-progress">
+    <div ref={layout} className="by-layout" data-basket={!!basket}>
+      {!basket && (running || latest || proposal || error) && <div className="by-progress" data-testid="mobile-progress">
         <div role="status">
           <strong>{invalid ? 'Search outdated' : error ? 'Check your request' : proposal
             ? proposal.offers.length + (proposal.offers.length === 1 ? ' offer' : ' offers')
@@ -917,11 +978,18 @@ function Desk({ session }: { session: Session }) {
         </a>
       </div>}
       <div className="by-main">
-        <div className="by-chat">
+        <div className="by-chat" style={basket && !active ? { display: 'none' } : undefined}>
           <Voice session={session} unit={editing ? unit : requirement?.unit ?? 'piece'}
-            onApply={(draft, original) => edit({ draft, original })} onEvent={onEvent} onActive={onActive}
-            disabled={!!review || drafts || phase === 'saving' || phase === 'manual'} />
-          {!active && !locked && <>
+            onApply={(draft, original) => edit({ draft, original })} onActive={onActive}
+            onEvent={event => { if (!basket && !batchReceived.current) onEvent(event); }}
+            onBuyerBatch={batch => {
+              batchReceived.current = true;
+              setBasket({ id: crypto.randomUUID(), batch });
+              setDesk(current => ({ ...interruptSearch(current), review: undefined }));
+              setApproval(undefined);
+            }}
+            disabled={!!review || drafts || phase === 'saving' || phase === 'manual' || (!!basket && !active)} />
+          {!basket && !active && !locked && <>
             <div className="by-buttons by-tools">
               <button type="button" className="by-secondary" aria-expanded={browse}
                 aria-controls={browse ? 'by-catalogue' : undefined} onClick={() => setBrowse(value => !value)}>
@@ -935,7 +1003,9 @@ function Desk({ session }: { session: Session }) {
             {browse && <Catalogue session={session} select={edit} />}
           </>}
         </div>
-        <div className="by-detail" id="by-results">
+        {basket && <BuyerBasket key={basket.id} session={session} batch={basket.batch} active={active}
+          close={() => setBasket(undefined)} />}
+        <div className="by-detail" id="by-results" style={basket ? { display: 'none' } : undefined}>
           {error && <Notice>{error}</Notice>}
           {invalid && !editing && <Notice>These results are outdated. Search again before reviewing offers.</Notice>}
           {catalogue && !editing && <CatalogueResults lookup={catalogue} select={!active && !locked ? edit : undefined} />}
@@ -965,7 +1035,7 @@ function Desk({ session }: { session: Session }) {
             <h2>{proposal.offers.length ? 'Offers (' + proposal.offers.length + ')' : 'No matching offers'}</h2>
             <p>{desk.summary || proposal.public_summary}</p>
             {proposal.offers.length ? <Unresolved fields={proposal.unresolved_fields} />
-              : <p>Try another specification, unit or deadline.
+              : proposal.unresolved_fields.includes(verifiedCertificate) ? null : <p>Try another specification, unit or deadline.
                 {!!requirement?.required_evidence.length && ' Check that each evidence value matches a reviewed field on a current, linked document.'}</p>}
             {proposal.offers.map((o, index) => <div className="by-panel by-offer" key={o.offer_id} data-testid="offer">
               <span className="by-number">Offer {index + 1}</span>
@@ -982,7 +1052,7 @@ function Desk({ session }: { session: Session }) {
           </div>}
         </div>
       </div>
-      <Team log={log} running={running} complete={!!proposal} connection={connection} replay={() => setReload(n => n + 1)} />
+      {!basket && <Team log={log} running={running} complete={!!proposal} connection={connection} replay={() => setReload(n => n + 1)} />}
     </div>
     {approval && proposal && !active && <Review session={session} approval={approval} proposal={proposal}
       invalid={!!invalid} invalidate={invalidate} close={closeReview}

@@ -313,6 +313,115 @@ def test_buyer_only_and_no_model_control_of_context(desk):
     assert not events and not store.list("desk", "requests")
 
 
+def test_basket_snapshots_replace_in_order_without_search_or_approval(desk, monkeypatch):
+    call, events = desk
+    monkeypatch.setattr("samanvaya.product.supplier.catalogue",
+                        lambda *a, **kw: pytest.fail("basket read the catalogue"))
+    full = request(unit="kilograms", profile="Food", currency="inr", budget="100.50",
+                   required_evidence=[" ISO 9001 "])
+    first = call("prepare_basket", items=[full, {"product": " Cable ", "unit": "MW"}])
+    assert first["status"] == "ready_for_review"
+    assert "unsent" in first["summary"] and "approval" in first["summary"]
+    expected = [{**full, "unit": "kg", "profile": "food", "currency": "INR",
+                 "required_evidence": ["ISO 9001"]}, {"product": "Cable", "unit": "MW"}]
+    assert first["items"] == expected
+    assert events == [{"type": "buyer_batch", "items": expected, "summary": first["summary"]}]
+    updated = [{"product": "Cable", "quantity": "25"}, {"product": RICE, "budget": "50"}]
+    assert call("prepare_basket", items=updated)["items"] == updated
+    assert events[0]["items"] == expected and events[1]["items"] == updated
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert [event["type"] for event in events] == ["buyer_batch", "buyer_batch"]
+    for collection in ("requests", "runs", "drafts", "approvals"):
+        assert not store.list("desk", collection)
+
+
+def test_basket_preserves_verification_requirement_per_item(desk):
+    call, events = desk
+    sentinel = "Issuer-verified certificate"
+    items = [
+        {"product": RICE, "required_evidence": ["ISO 9001", sentinel]},
+        {"product": "Tea", "required_evidence": ["verified ISO 22000"]},
+        {"product": "Paper", "required_evidence": ["ISO 9001"]},
+    ]
+    result = call("prepare_basket", items=items)
+    assert result["items"] == [
+        items[0], {"product": "Tea", "required_evidence": ["verified ISO 22000", sentinel]}, items[2],
+    ]
+    assert "unavailable" in result["summary"]
+    assert events[0]["items"] == result["items"]
+    assert items[1]["required_evidence"] == ["verified ISO 22000"]
+    assert call("prepare_basket", items=result["items"])["items"] == result["items"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"product": "kids"}, {"unit": "kids"}, {"destination": "kids"},
+    {"required_evidence": ["Quality", "kids"]},
+])
+def test_basket_trade_check_blocks_entire_snapshot_and_clears_old_selection(desk, bad):
+    call, events = desk
+    rice()
+    assert call(**request())["status"] == "completed"
+    before = len(events)
+    result = call("prepare_basket", items=[{"product": RICE}, {"product": "Cable", **bad}])
+    assert result["status"] == "refused" and result["items"] == []
+    assert events[before:] == [{"type": "notice", "message": trade_policy.REFUSAL}]
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert "product" in call(quantity="2")["missing"]
+    assert len(store.list("desk", "runs")) == 1
+
+
+def test_basket_drops_previous_single_search_and_allows_fresh_single_search(desk):
+    call, events = desk
+    rice()
+    assert call(**request())["status"] == "completed"
+    items = [{"product": f"Paper {n}"} for n in range(12)]
+    assert call("prepare_basket", items=items)["items"] == items
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert "product" in call(quantity="1")["missing"]
+    assert events[-1]["type"] == "buyer_batch"
+    assert call(**request())["status"] == "completed"
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"items": "tea"}, {"items": []}, {"items": [request()]}, {"items": [request()] * 13},
+    {"items": [request()] * 2, "workspace_id": "elsewhere"},
+    *({"items": [request(), bad]} for bad in (
+        None, {}, [], {"product": ["Tea"]}, {"offer_id": "mine"}, {"quantity": 1},
+        {"approved": True}, {"supplier_id": "mill"}, {"workspace_id": "elsewhere"},
+        {"product": "x" * 501}, {"destination": "A\nB"}, {"required_evidence": "ISO"},
+        {"required_evidence": [{"label": "ISO"}]}, {"required_evidence": [""] * 21},
+        {"required_evidence": ["x" * 161]}, {"required_evidence": []},
+    )),
+])
+def test_basket_rejects_malformed_snapshots(desk, args):
+    call, events = desk
+    with pytest.raises(ValueError):
+        call("prepare_basket", **args)
+    assert not events and not store.list("desk", "requests")
+
+
+@pytest.mark.parametrize("bad", [
+    {"quantity": "0"}, {"currency": "rupees"}, {"budget": "1e4"}, {"deadline": day(-2)},
+    {"budget": "9007199254740992"}, {"budget": "", "currency": "USD"},
+    {"budget": "1.20", "currency": "JPY"}, {"profile": "unknown"}, {"unit": "x" * 41},
+    {"required_evidence": [""]}, {"destination": "x" * 301},
+])
+def test_basket_does_not_silently_drop_invalid_constraints(desk, bad):
+    call, events = desk
+    result = call("prepare_basket", items=[request(), {"product": "Tea", **bad}])
+    assert result["status"] == "needs_input" and result["invalid"]
+    assert "item 2" in result["summary"]
+    assert not events and not store.list("desk", "requests")
+
+
+def test_basket_requires_buyer_role(desk):
+    _, events = desk
+    ctx = RequestContext("mill", "desk", frozenset({"supplier"}), frozenset({"mill"}))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(Conversation(ctx, events.append).call("prepare_basket", {"items": [request()] * 2}))
+    assert exc.value.status_code == 403 and not events
+
+
 def test_route_preview_questions_followups_and_safe_fields(desk):
     call, events = desk
     attrs = {"origin_city": "Surat", "origin_state": "Gujarat", "origin_country": "India",

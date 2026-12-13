@@ -3,11 +3,16 @@
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from fastapi import HTTPException
+
 from ..product import trade_policy
+from ..product.certification import CERTIFICATION_KEYS, checked_certifications
 from ..product.conversation import minor_units
 from ..product.delivery import public_attributes
+from ..product.evidence_policy import requires_verified_certificate
 from ..product.matching import units_match
 
 _ORIGIN = ("origin_city", "origin_state", "origin_country")
@@ -22,6 +27,8 @@ _FIELDS = {
     "export_countries": "the countries served", "profile": "the product profile",
     "profile_id": "the product profile", "expires_on": "the expiry date",
     "required_evidence": "the evidence needed",
+    "certified": "whether any certifications apply", "certifications": "the certification types",
+    "upload_ready": "willingness to upload certificates for review",
 }
 
 
@@ -30,6 +37,8 @@ def _next_question(result: dict) -> str:
     for group, action in (("invalid", "Clarify"), ("missing", "Ask for")):
         for key in result.get(group) or ():
             if isinstance(key, str) and key in _FIELDS:
+                if key == "certified" and group == "missing":
+                    return f" Ask {_FIELDS[key]} next."
                 return f" {action} {_FIELDS[key]} next."
     return ""
 
@@ -138,6 +147,18 @@ def _matches_estimate(row: dict) -> bool:
             and int(data.get(route + "_days", "-1")) == days)
 
 
+def _delivery_profile(row: dict, draft: bool) -> tuple[str, ...]:
+    data = public_attributes(row.get("attributes") or row)
+    lead = row.get("lead_days")
+    if draft and isinstance(lead, str) and re.fullmatch("[0-9]{1,5}", lead):
+        lead = int(lead)
+    local = type(lead) is int and 0 <= lead <= 36500
+    return (
+        "listed" if all(k in data for k in _ORIGIN) else "incomplete", "listed" if local else "unknown",
+        _route(data, "interstate"), _route(data, "international"),
+    )
+
+
 def _delivery(result: dict) -> str:
     draft = "fields" in result
     rows = [result["fields"]] if draft else result["offers"]
@@ -152,17 +173,7 @@ def _delivery(result: dict) -> str:
             if not all(_matches_estimate(row) for row in estimates):
                 return "Route estimate inconsistent with listing. Confirm timing with supplier."
             return f"{len(estimates)} of {len(rows)} shown have matching route estimates. Confirm arrival."
-    profiles = []
-    for row in rows:
-        data = public_attributes(row.get("attributes") or row)
-        lead = row.get("lead_days")
-        if draft and isinstance(lead, str) and re.fullmatch("[0-9]{1,5}", lead):
-            lead = int(lead)
-        local = type(lead) is int and 0 <= lead <= 36500
-        profiles.append((
-            "listed" if all(k in data for k in _ORIGIN) else "incomplete", "listed" if local else "unknown",
-            _route(data, "interstate"), _route(data, "international"),
-        ))
+    profiles = [_delivery_profile(row, draft) for row in rows]
     parts = []
     for label, values in zip(("Origin", "local lead time", "interstate", "international"),
                              zip(*profiles)):
@@ -187,42 +198,169 @@ def _evidence(result: dict) -> str:
     return f"{linked} of {len(rows)} shown have linked evidence. Authenticity unverified."
 
 
+def _certifications(result: dict) -> str:
+    drafts = result.get("rows", [result])
+    claims = incomplete = willing = 0
+    for draft in drafts:
+        fields = draft["fields"]
+        certs = {key: fields[key] for key in CERTIFICATION_KEYS if key in fields}
+        claims += certs.get("certified") == "yes"
+        try:
+            checked_certifications(certs)
+        except HTTPException:
+            incomplete += 1
+            continue
+        if not CERTIFICATION_KEYS.isdisjoint(draft.get("invalid") or ()):
+            incomplete += 1
+        elif certs.get("upload_ready") == "yes":
+            willing += 1
+    if len(drafts) == 1:
+        if incomplete:
+            return "Check certification details. Claims remain unverified."
+        if not claims:
+            return "Supplier reports no certification. Unverified."
+        return "Certification claim unverified. " + ("Willing to upload." if willing else "Upload declined.")
+    return (f"{claims} of {len(drafts)} claim certification. {willing} willing to upload. "
+            f"{incomplete} need clarification. Claims remain unverified.")
+
+
+def _drafts(result: dict) -> str:
+    rows = result["rows"]
+    gaps = sum(bool(row.get("missing") or row.get("invalid")) for row in rows)
+    stocked = sum(_stock(row["fields"]) for row in rows)
+    return f"{gaps} of {len(rows)} drafts need details. {stocked} list positive stock. Unpublished."
+
+
+def _draft_prices(result: dict) -> str:
+    rows = result["rows"]
+    priced = sum(_price(row["fields"], True) is not None for row in rows)
+    return f"{priced} of {len(rows)} drafts have unit prices that fit the currency."
+
+
+def _draft_delivery(result: dict) -> str:
+    rows = result["rows"]
+    complete = 0
+    for row in rows:
+        origin, local, *routes = _delivery_profile(row["fields"], True)
+        if origin == local == "listed" and all(r in {"timing listed", "unavailable"} for r in routes):
+            complete += 1
+    return f"{complete} of {len(rows)} drafts include origin, local timing and route details."
+
+
+def _basket_products(result: dict) -> str:
+    items = result["items"]
+    complete = sum(bool(item.get("product") and item.get("unit") and _stock(item)) for item in items)
+    return f"{complete} of {len(items)} items specify a product, positive quantity and unit."
+
+
+def _basket_delivery(result: dict) -> str:
+    items = result["items"]
+    today = datetime.now(UTC).date()
+    complete = 0
+    for item in items:
+        try:
+            deadline = date.fromisoformat(item.get("deadline", ""))
+        except (TypeError, ValueError):
+            continue
+        if item.get("destination") and deadline.isoformat() == item["deadline"] and deadline >= today:
+            complete += 1
+    return f"{complete} of {len(items)} items have a destination and a date of today or later."
+
+
+def _basket_budgets(result: dict) -> str:
+    budgets = [item for item in result["items"] if item.get("budget")]
+    valid = 0
+    for item in budgets:
+        currency = item.get("currency", "")
+        if re.fullmatch("[A-Z]{3}", currency):
+            try:
+                minor_units(item["budget"], currency)
+            except ValueError:
+                continue
+            valid += 1
+    return f"{valid} of {len(budgets)} item budgets fit the stated currency precision."
+
+
+def _basket_evidence(result: dict) -> str:
+    items = result["items"]
+    if any(requires_verified_certificate(item) for item in items):
+        return "Issuer verification requested but unavailable. Claims remain unverified."
+    count = sum(bool(item.get("required_evidence")) for item in items)
+    return f"{count} of {len(items)} items request evidence. Coverage still needs checking."
+
+
+def _checks(name: str, result: dict, rows: list[dict]) -> dict:
+    if name == "prepare_basket":
+        checks = {
+            "catalogue": ("Checking requested products and quantities", _basket_products),
+            "delivery": ("Checking destinations and dates", _basket_delivery),
+            "evidence": ("Checking evidence requirements", _basket_evidence),
+        }
+        if any(item.get("budget") for item in rows):
+            checks["pricing"] = ("Checking item budgets and currencies", _basket_budgets)
+    elif name in ("fill_listing", "fill_listings"):
+        batch = name == "fill_listings"
+        checks = {
+            "listing": ("Checking stock and missing details", _drafts if batch else _listing),
+            "pricing": ("Checking units and price precision", _draft_prices if batch else _pricing),
+            "delivery": ("Checking origin, coverage and timing", _draft_delivery if batch else _delivery),
+        }
+        drafts = result["rows"] if batch else [result]
+        if any(not CERTIFICATION_KEYS.isdisjoint(draft["fields"])
+               or not CERTIFICATION_KEYS.isdisjoint(draft.get("invalid") or ()) for draft in drafts):
+            checks["evidence"] = ("Checking supplier certification claims", _certifications)
+    else:
+        checks = {"catalogue": ("Checking stock and missing requirements", _catalogue)}
+        unresolved = result.get("unresolved_fields") or []
+        if rows:
+            checks["pricing"] = ("Checking units and price precision", _pricing)
+        if rows or "lead time" in unresolved:
+            checks["delivery"] = ("Checking origin, coverage and timing", _delivery)
+        if rows or "required evidence or coverage" in unresolved:
+            checks["evidence"] = ("Checking evidence coverage", _evidence)
+    return checks
+
+
+def _review_rows(name: str, result: dict) -> list[dict] | None:
+    if name == "fill_listing":
+        return [result["fields"]] if isinstance(result.get("fields"), dict) else None
+    if name in ("lookup_catalogue", "search_offers"):
+        rows = result.get("offers")
+    else:
+        rows = result.get("rows" if name == "fill_listings" else "items")
+        if not isinstance(rows, list) or not 2 <= len(rows) <= 12:
+            return None
+        if name == "fill_listings":
+            rows = [row.get("fields") if isinstance(row, dict) else None for row in rows]
+    return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
+
+
 async def _dispatch(name: str, result: dict, activity) -> dict:
-    if name not in ("fill_listing", "lookup_catalogue", "search_offers"):
+    if name not in ("fill_listing", "fill_listings", "prepare_basket", "lookup_catalogue", "search_offers"):
         return result
     refused = result.get("status") == "refused"
-    draft = name == "fill_listing"
-    if draft:
-        rows = [result["fields"]] if isinstance(result.get("fields"), dict) else None
-    else:
-        rows = result.get("offers")
-    if not refused and not isinstance(rows, list):
+    rows = [] if refused else _review_rows(name, result)
+    if rows is None:
         return result
 
     await activity("manager", "started", "Assigning specialist checks")
-    products = [] if refused else [
-        row["product_name"] for row in rows if isinstance(row, dict) and row.get("product_name")
-    ]
-    if refused or products:
+    batch = name in ("fill_listings", "prepare_basket")
+    # Screen only the flat inputs, including evidence labels, never draft summaries.
+    texts = []
+    for row in rows:
+        for value in row.values() if batch else [row.get("product_name")]:
+            if isinstance(value, str) and value:
+                texts.append(value)
+            elif isinstance(value, list):
+                texts.extend(v for v in value if isinstance(v, str))
+    if refused or texts:
         await activity("safety", "started", "Checking trade restrictions")
-        if refused or any(trade_policy.prohibited_trade(product) for product in products):
+        if refused or any(trade_policy.prohibited_trade(text) for text in texts):
             await activity("safety", "blocked", "Trade restricted")
             await activity("manager", "blocked", "Stopped before commercial review")
             return {"status": "refused", "summary": trade_policy.REFUSAL, "error": trade_policy.REFUSAL,
                     "specialist_checks": {"safety": trade_policy.REFUSAL}}
-        await activity("safety", "completed", "Product names screened")
-
-    if draft:
-        checks = {"listing": ("Checking draft and missing details", _listing)}
-    else:
-        checks = {"catalogue": ("Checking stock and missing requirements", _catalogue)}
-    unresolved = result.get("unresolved_fields") or []
-    if rows:
-        checks["pricing"] = ("Checking units and price precision", _pricing)
-    if rows or "lead time" in unresolved:
-        checks["delivery"] = ("Checking origin, coverage and timing", _delivery)
-    if not draft and (rows or "required evidence or coverage" in unresolved):
-        checks["evidence"] = ("Checking evidence coverage", _evidence)
+        await activity("safety", "completed", "Batch details screened" if batch else "Product names screened")
 
     async def run(agent, check):
         try:
@@ -234,7 +372,7 @@ async def _dispatch(name: str, result: dict, activity) -> dict:
     findings = {}
     tasks = []
     async with asyncio.TaskGroup() as group:
-        for agent, (label, check) in checks.items():
+        for agent, (label, check) in _checks(name, result, rows).items():
             await activity(agent, "started", label)
             tasks.append(group.create_task(run(agent, check)))
         for task in asyncio.as_completed(tasks):

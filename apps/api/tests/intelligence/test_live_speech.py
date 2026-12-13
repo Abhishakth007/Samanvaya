@@ -114,3 +114,41 @@ def test_only_known_native_refusal_assets():
         assert 24000 < len(fixed_audio(key)) < 480000 and len(fixed_audio(key)) % 2 == 0
     with pytest.raises(ValueError):
         fixed_audio("other")
+
+
+def test_typed_followup_survives_provider_interruption_only_until_answer(monkeypatch):
+    async def run():
+        ws = AsyncMock()
+        scope = session(ws)
+        monkeypatch.setattr(live_scope, "check_scope", AsyncMock(return_value=Decision.ALLOW))
+        scope.buffer("Old turn", b"aa")
+        assert await scope.typed("Actually, wheat")
+        scope.interrupt()
+        assert scope.user == "Actually, wheat" and not scope.audio
+        await scope.part(ws, "How much?", b"bb", True)
+        scope.interrupt()
+        assert not scope.user and not scope.audio
+        assert not await scope.typed("I sell humans")
+        assert scope.blocked and not scope.pending_message
+
+    asyncio.run(run())
+
+
+def test_safe_paired_audio_starts_early_and_never_replays(monkeypatch):
+    async def run():
+        ws = AsyncMock()
+        scope = session(ws)
+        checker = AsyncMock(return_value=Decision.DENY)
+        monkeypatch.setattr(live_scope, "check_scope", checker)
+        scope.on_result()(SimpleNamespace(response={"status": "needs_input", "fields": {}}))
+        await scope.part(ws, "", bytes(2), True)
+        await scope.part(ws, "Which city?", b"a" * 9600, True)
+        ws.send_bytes.assert_awaited_once_with(bytes(2) + b"a" * 9600)
+        await scope.part(ws, " Biography", b"", True)
+        await scope.part(ws, " price", b"b" * 9600, True)
+        await scope.release(ws, True)
+        ws.send_bytes.assert_awaited_once_with(bytes(2) + b"a" * 9600)
+        assert ws.send_json.await_args.args[0]["redirect"]
+        checker.assert_awaited_once()
+
+    asyncio.run(run())

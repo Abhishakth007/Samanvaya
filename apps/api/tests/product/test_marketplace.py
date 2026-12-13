@@ -399,6 +399,80 @@ def confirm(buyer, snapshot, *, status=200, **changes):
     }, status=status).json()
 
 
+def test_certification_claims_are_allowlisted_and_never_evidence(desks):
+    seller, buyer = desks
+    source = seller.visibility(seller.publish(attributes={
+        **PRIVATE, "certified": "yes", "upload_ready": "yes",
+        "certifications": "ISO 9001, private@example.test, GOTS, ISO 9001 John, iso 9001",
+    }))
+    public, = buyer.get()
+    cards, result = buyer.voice()
+    proposal = buyer.search()
+    expected = {"certified": "yes", "upload_ready": "yes", "certifications": "ISO 9001, GOTS",
+                "certification_status": "unverified"}
+    for item in (public, cards[0], result["offers"][0], proposal["offers"][0],
+                 review(buyer, proposal)["offer"]):
+        assert item["attributes"] == expected
+    assert "unverified" in result["summary"] and "unverified" in proposal["public_summary"]
+    assert not result["offers"][0]["evidence_count"]
+    assert not buyer.search(required_evidence=["ISO 9001"])["offers"]
+    assert not buyer.search(product_query=RICE + " GOTS")["offers"]
+    check_private_data_absent(seller, source, public, cards, result, proposal)
+
+
+@pytest.mark.parametrize("label", [
+    "Issuer-verified certificate", "verified certifications", "Certificates verified by issuer",
+    "Verified ISO 9001", "Verified certs", "VERIFIED_CERTIFICATE",
+])
+def test_issuer_verification_cannot_be_supplied_by_a_reviewed_title(desks, label):
+    seller, _ = desks
+    buyer = seller.member("local-reader", "buyer")
+    with_private_evidence(seller)
+    file = store.get(seller.wid, "files", FILE)
+    file.update(scan_status="clean", certificate_check={"status": "reference_match"},
+                fields={"title": label, "standard": "ISO 9001"})
+    store.put(seller.wid, "files", FILE, file)
+    assert buyer.search(required_evidence=["ISO 9001"])["offers"]
+    result = buyer.search(required_evidence=[label])
+    assert not result["offers"] and "Issuer verification is unavailable" in result["public_summary"]
+    assert not buyer.search(product_query=f"{RICE} with {label}")["offers"]
+    cards, preview = buyer.voice(f"{RICE} with {label}")
+    assert not cards and "Issuer verification is unavailable" in preview["summary"]
+
+
+@pytest.mark.parametrize("change", [
+    {"scan_status": "pending"}, {"scan_status": "infected"},
+    {"certificate_check": {"status": "mismatch"}},
+])
+def test_scan_or_check_change_blocks_review_and_voice_without_a_revision_change(desks, change):
+    seller, _ = desks
+    buyer = seller.member("local-reader", "buyer")
+    with_private_evidence(seller)
+    file = store.get(seller.wid, "files", FILE)
+    file.update(scan_status="clean", certificate_check={"status": "reference_match"})
+    store.put(seller.wid, "files", FILE, file)
+    snapshot = review(buyer, buyer.search(required_evidence=["Quality"]))
+    store.put(seller.wid, "files", FILE, {**file, **change})
+    confirm(buyer, snapshot, status=409)
+    assert not buyer.search(required_evidence=["Quality"])["offers"]
+    assert not buyer.voice()[0][0]["evidence_count"]
+
+
+def test_voice_followup_respects_verification_filter(desks):
+    seller, buyer = desks
+    seller.visibility(seller.publish())
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    call = Conversation(access.member_context(buyer.wid, buyer.uid), emit).call
+    assert asyncio.run(call("lookup_catalogue", {"product": RICE}))["offers"]
+    result = asyncio.run(call("search_offers", {"required_evidence": ["verified certification"]}))
+    assert "Issuer verification is unavailable" in result["summary"]
+    assert not result["offers"] and not events[-1]["offers"]
+
+
 def test_global_projection_survives_replay_review_and_explicit_approval_without_leaks(desks):
     seller, buyer = desks
     source = with_private_evidence(seller)

@@ -9,6 +9,28 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 
+VERIFIED_CERTIFICATE = "Issuer-verified certificate"
+VERIFICATION_UNAVAILABLE = (
+    "No offers qualify. Issuer verification is unavailable. "
+    "Supplier statements, reviewed documents and format checks cannot establish authenticity."
+)
+
+
+def requires_verified_certificate(fields: Mapping) -> bool:
+    """Reserve verification requirements even if a published title copies them."""
+    labels = fields.get("required_evidence", [])
+    query = fields.get("product_query", fields.get("product", ""))
+    for value in [query, *(labels if isinstance(labels, list) else [])]:
+        if not isinstance(value, str):
+            continue
+        words = set(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+        if words & {"verified", "verification", "authenticated", "verify"} and words & {
+            "certificate", "certificates", "certification", "certifications", "certified",
+            "cert", "certs", "issuer", "iso", "fssai", "gst", "gots", "haccp", "bis",
+        }:
+            return True
+    return False
+
 
 def evidence_label(value: object) -> str:
     """Compare whole labels, allowing e.g. ISO-9001 and ISO 9001, preserving versions."""
@@ -121,13 +143,28 @@ def _coverage(offer: Mapping[str, object]) -> dict[str, set[str]]:
     return coverage
 
 
+def usable_review(file: Mapping[str, object]) -> bool:
+    """Gate reviewed metadata only. Neither scan nor format establishes authenticity."""
+    check = file.get("certificate_check")
+    # Pre-scan publications retain their reviewed labels, never a clean scan.
+    if "scan_status" not in file:
+        return check is None and "purpose" not in file
+    if file["scan_status"] != "clean":
+        return False
+    # An unsupported format supplies no machine claims. Only the human-reviewed
+    # fields can qualify, just as for an ordinary document without a check.
+    if check is None:
+        return file.get("purpose") != "certificate"
+    return isinstance(check, Mapping) and check.get("status") in ("reference_match", "unsupported")
+
+
 def checked_evidence_labels(
     file: Mapping[str, object], offer: Mapping[str, object], now: datetime,
 ) -> set[str] | None:
     """Return None for an unusable link. An issuer-only record proves no labels."""
     fields = file.get("fields")
     scope = file.get("scope")
-    if not isinstance(fields, Mapping) or not fields or now.tzinfo is None:
+    if not usable_review(file) or not isinstance(fields, Mapping) or not fields or now.tzinfo is None:
         return None
     if not isinstance(scope, str) or scope not in {"company", "product", "batch"}:
         return None

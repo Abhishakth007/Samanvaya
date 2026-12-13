@@ -1,13 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, download, type Session } from './api';
 import BotMotion, { useReducedMotion } from './BotMotion';
-import { SupplierVoice, type SupplierDraftEvent } from './Voice';
-import { applyListing, deliveryQuestion, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
+import { SupplierVoice, type SupplierBatchEvent, type SupplierDraftEvent } from './Voice';
+import SupplierBatch from './SupplierBatch';
+import { appendRows, batchKey, publishSelected, restoreBatch, reviewRow, saveBatch, voiceRows, type BatchRow } from './supplierBatchRows';
+import CertificationHelp from './CertificationHelp';
+import { applyListing, certificationQuestion, deliveryQuestion, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
 import {
-  changeMarketplace, columns, deliveryDetails, deliveryLabels, digest, evidenceChanged, label, localTime,
+  changeMarketplace, deliveryDetails, deliveryLabels, evidenceChanged, label, localTime,
   marketplaceDetails, message, money, otherAttributes, parseCsv, productInput, profiles, retryIdentity,
-  stamp, startEdit, stockText, submitWrite, toFields,
-  type Draft, type Edit, type Evidence, type Fields, type ImportRow, type Offer, type Pair, type Profile,
+  requiresCorrection, stamp, startEdit, stockText, submitWrite, toFields, uploadEvidence,
+  type CertificateCheck, type Draft, type Edit, type Evidence, type Fields, type Offer, type Pair, type Profile,
 } from './supplierCatalogue';
 import './supplier.css';
 
@@ -140,8 +143,25 @@ function Dialog({ title, children, close, busy, error, stage }: {
       {stage && <DocumentsAgent stage={stage} />}
       <fieldset disabled={!!busy}>{children}</fieldset>
     </div>
-    {(error || (busy && !extracting)) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>{error || busy}</div>}
+    {(error || (busy && !extracting)) && <div className={error ? 'sp-alert' : 'sp-notice'} role={error ? 'alert' : 'status'}>
+      {error || busy}
+      {!error && busy.startsWith('Uploading') && <progress aria-label={busy} />}
+    </div>}
   </dialog>;
+}
+
+function AnswerChoices({ value, change, required = false }: {
+  value: string; change: (answer: string) => void; required?: boolean;
+}) {
+  const name = useId();
+  const selected = value === 'yes' || value === 'no' ? value : '';
+  return <div className="sp-choices">
+    {(required ? ['yes', 'no'] : ['', 'yes', 'no']).map(answer =>
+      <label key={answer}><input type="radio" name={name} required={required} value={answer} checked={selected === answer}
+        onChange={() => change(answer)} />
+        <span>{answer ? label(answer) : 'Unknown'}</span>
+      </label>)}
+  </div>;
 }
 
 export function DeliveryFields({ value, change, requireLocal }: {
@@ -162,16 +182,9 @@ export function DeliveryFields({ value, change, requireLocal }: {
     {(['interstate', 'international'] as const).map(route => {
       const days = `${route}_days` as const;
       const enabled = value[route] === 'yes';
-      const selected = enabled || value[route] === 'no' ? value[route] : '';
       return <fieldset className="sp-route" key={route}>
         <legend>{route === 'interstate' ? 'Do you deliver to other states or provinces?' : 'Do you ship to other countries?'}</legend>
-        <div className="sp-choices">
-          {['', 'yes', 'no'].map(answer =>
-            <label key={answer}><input type="radio" name={id + route} value={answer} checked={selected === answer}
-              onChange={() => change({ [route]: answer })} />
-              <span>{answer ? label(answer) : 'Unknown'}</span>
-            </label>)}
-        </div>
+        <AnswerChoices value={value[route]} change={answer => change({ [route]: answer })} />
         {enabled && <div className="sp-grid">
           {route === 'international' && <label className="sp-wide">Which countries?
             <input required value={value.export_countries} aria-describedby={id + '-exports'} placeholder="Nepal, Bhutan"
@@ -204,36 +217,110 @@ export function DeliverySummary({ product, compact = false }: { product: Offer |
   </section>;
 }
 
-function ProductForm({ value, change: set, files, stock, submit, cancel, assistant }: {
+function CertificationHeading() {
+  return <div className="sp-cert-heading">
+    <h3><Icon name="file" />Certification</h3>
+    <span className="sp-badge sp-pending">Unverified</span>
+  </div>;
+}
+
+export function CertificationFields({ value, change, upload, active }: {
+  value: Edit; change: (patch: Partial<Edit>) => void; upload: () => void; active: boolean;
+}) {
+  return <section className="sp-delivery sp-cert" aria-label="Product certification">
+    <CertificationHeading />
+    <p>Supplier claims remain unverified, even after a format check.</p>
+    <CertificationHelp />
+    <fieldset className="sp-route">
+      <legend>Does this product have any certifications?</legend>
+      <AnswerChoices value={value.certified} change={certified => change({ certified })} />
+    </fieldset>
+    {value.certified === 'yes' && <>
+      <label>Which certifications does it have?
+        <input required value={value.certifications} placeholder="ISO 9001, ISO 14001"
+          onChange={e => change({ certifications: e.target.value })} />
+        <small>Separate multiple types with commas.</small>
+      </label>
+      <fieldset className="sp-route">
+        <legend>Are you willing to upload a certificate?</legend>
+        <AnswerChoices required value={value.upload_ready} change={upload_ready => change({ upload_ready })} />
+      </fieldset>
+      {value.upload_ready === 'yes' ? <div className="sp-cert-action">
+        <button type="button" onClick={upload}><Icon name="upload" />Upload certificate</button>
+        <p>{active && 'This ends the conversation. '}Your product edits stay here while you check and review the file.</p>
+      </div> : value.upload_ready === 'no' && <p>You can add a document later in Evidence.</p>}
+    </>}
+  </section>;
+}
+
+export function CertificationSummary({ attributes }: { attributes: Fields }) {
+  return <section className="sp-delivery sp-cert sp-delivery-review">
+    <CertificationHeading />
+    {attributes.certified === 'yes' ? <Details fields={{
+      'Supplier claim': attributes.certifications || 'Types unknown',
+      'Willing to upload': label(attributes.upload_ready || 'unknown'),
+    }} /> : <p>{attributes.certified === 'no' ? 'Supplier reports no certifications.' : 'No certification declared.'}</p>}
+    <p>Document review does not establish authenticity.</p>
+  </section>;
+}
+
+const checkLabels: Record<CertificateCheck['status'], string> = {
+  reference_match: 'Format matches the reference',
+  mismatch: 'Reference mismatch',
+  unsupported: 'Unsupported format',
+  not_certificate: 'No certificate detected',
+  unavailable: 'Format check unavailable',
+};
+
+function ProductForm({ value, change: set, files, stock, submit, cancel, assistant, upload, recent, review,
+  batch, addAnother, acceptBatch }: {
   value: Edit; change: (patch: Partial<Edit>) => void; files: Evidence[]; stock: boolean;
-  submit: () => void; cancel: () => void;
+  submit: () => void; cancel: () => void; upload: () => void; recent?: Evidence; review: (file: Evidence) => void;
+  batch: boolean; addAnother: () => void; acceptBatch?: (event: SupplierBatchEvent) => void;
   assistant?: {
     session: Session; supplierId: string; listing: Listing; busy: boolean;
     onDraft: (event: SupplierDraftEvent) => void; onRestart: () => void;
   };
 }) {
   const [active, setActive] = useState(false);
+  const [suggestions, setSuggestions] = useState<SupplierBatchEvent>();
   const snapshot = assistant?.listing.snapshot;
   const gaps = listingGaps(value);
-  const question = deliveryQuestion(value);
+  const question = deliveryQuestion(value) || certificationQuestion(value);
   const manual = Object.keys(assistant?.listing.manual ?? {}) as ListingField[];
   const keys = profiles[value.profile_id];
   const custom = value.rows.filter(row => !keys.includes(row.key) || row.custom);
   const standard = value.rows.filter(row => keys.includes(row.key) && !row.custom);
-  const published = files.filter(file => file.status === 'published');
+  const published = files.filter(file => file.status === 'published' && !requiresCorrection(file));
   const unavailable = value.evidence_ids.filter(id => !published.some(file => file.file_id === id));
   const { quantity, unit, evidence_ids } = value;
+  const evidenceHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!recent) return;
+    // The dialog resets its scroll position on a panel change.
+    const frame = requestAnimationFrame(() => evidenceHeading.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [recent]);
 
   return <div className={assistant ? 'sp-listing' : undefined}>
     {assistant && <aside className="sp-assistant">
       <SupplierVoice session={assistant.session} onDraft={assistant.onDraft}
+        onSupplierBatch={acceptBatch ? setSuggestions : undefined}
         onActive={started => {
           setActive(started);
           if (started && snapshot) assistant.onRestart();
         }} disabled={assistant.busy} />
       <div className="sp-fill" role="status">
         <strong>Supplier ID · {assistant.supplierId}</strong>
-        {snapshot && <>
+        {suggestions && acceptBatch && <div className="sp-voice-batch">
+          <strong>{suggestions.rows.length} products from conversation</strong>
+          <p>{suggestions.summary}</p>
+          <p>{suggestions.rows.map(row => row.fields.product_name || 'Untitled product').join(' · ')}</p>
+          <button type="button" className="sp-primary" onClick={() => acceptBatch(suggestions)}>
+            Review {suggestions.rows.length} products</button>
+          <button type="button" className="sp-link" onClick={() => setSuggestions(undefined)}>Keep single product</button>
+        </div>}
+        {!suggestions && snapshot && <>
           {!manual.length && !assistant.listing.baseline ?
             <p className="sp-question"><Icon name="pin" />{snapshot.summary}</p> :
             gaps.length ? <p>Still needed · {gaps.map(key => listingLabels[key]).join(', ')}</p> :
@@ -244,7 +331,7 @@ function ProductForm({ value, change: set, files, stock, submit, cancel, assista
         {!!manual.length && <p>Keeping your edits · {manual.map(key => listingLabels[key]).join(', ')}</p>}
       </div>
     </aside>}
-    <form onSubmit={e => { e.preventDefault(); submit(); }}
+    <form noValidate={batch} onSubmit={e => { e.preventDefault(); if (!suggestions) submit(); }}
       onKeyDown={e => { if (assistant && e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
     <div className="sp-body">
       {stock ? <div><h3>{value.product_name}</h3><p>{value.supplier_name} · {value.currency} {value.price} per {unit}</p></div> :
@@ -297,13 +384,22 @@ function ProductForm({ value, change: set, files, stock, submit, cancel, assista
           </div>
           <FieldsEditor rows={custom} onChange={rows => set({ rows: [...standard, ...rows.map(row => ({ ...row, custom: true }))] })} />
         </div>
-        <div className="sp-section"><h3>Certificates &amp; evidence</h3>
-          {published.length === 0 && <p>Publish a document in Evidence, then edit this product to link it.</p>}
+        <CertificationFields value={value} change={set} upload={upload} active={active} />
+        <div className="sp-section"><h3 ref={evidenceHeading} tabIndex={-1}>Link evidence</h3>
+          {recent?.status === 'uploaded' && <div className="sp-cert-action">
+            <p>{recent.name} · {requiresCorrection(recent) ? 'Correction needed. Upload a new original.' :
+              'Private upload. Review and publish it before linking.'}</p>
+            <button type="button" onClick={() => review(recent)}>{requiresCorrection(recent) ? 'View check' : 'Resume review'}</button>
+          </div>}
+          {published.length === 0 ? <p>Only reviewed, published evidence can be linked.</p> :
+            <p>Select the documents that apply to this offer. Authenticity remains unverified.</p>}
           {published.map(file => <label className="sp-check" key={file.file_id}>
             <input type="checkbox" checked={evidence_ids.includes(file.file_id)}
               onChange={e => set({ evidence_ids: e.target.checked ? [...evidence_ids, file.file_id] :
                 evidence_ids.filter(id => id !== file.file_id) })} />
-            <span>{file.name}<small>{label(file.scope)} · {file.reference}</small></span>
+            <span>{file.name}<small>{label(file.scope)} · {file.reference}</small>
+              {file.certificate_check && <small className="sp-warning">{checkLabels[file.certificate_check.status]} · Unverified</small>}
+            </span>
           </label>)}
           {unavailable.map(id => <label className="sp-check" key={id}>
             <input type="checkbox" checked onChange={() => set({ evidence_ids: evidence_ids.filter(key => key !== id) })} />
@@ -315,7 +411,11 @@ function ProductForm({ value, change: set, files, stock, submit, cancel, assista
     <div className="sp-footer">
       {active && <span className="sp-review-state">Review ends the conversation.</span>}
       <button type="button" onClick={cancel}>Cancel</button>
-      <button className="sp-primary">Review draft</button></div>
+      {suggestions && acceptBatch ?
+        <button type="button" className="sp-primary" onClick={() => acceptBatch(suggestions)}>Review products</button> : <>
+          {batch && <button type="button" onClick={addAnother}>Save &amp; add another</button>}
+          <button className="sp-primary">{batch ? 'Save row' : 'Review draft'}</button>
+        </>}</div>
     </form>
   </div>;
 }
@@ -346,7 +446,8 @@ export function MarketplaceReview({ offer, workspace, confirm, close, busy, erro
         <div className="sp-market-summary">
           <strong>What buyers can see</strong>
           <Details fields={marketplaceDetails(offer)} />
-          <p>Listed offers share the dispatch location, coverage and delivery times. Other attributes and documents stay private.
+          <p>Listed offers share delivery details, unverified certification answers, recognized types and willingness to upload.
+            Documents and other attributes stay private.
             Check the details above for sensitive information.</p>
         </div>
         {(Number(offer.quantity) === 0 || (offer.expires_at && Date.parse(offer.expires_at) <= Date.now())) &&
@@ -377,7 +478,7 @@ function ReviewProduct({ draft, original, files, back, publish }: {
       <div className="sp-visibility-note">
         <Icon name={original?.marketplace ? 'globe' : 'lock'} />
         <p>{original?.marketplace
-          ? 'This offer stays listed on the global marketplace. Verified buyers can see updated price, stock, dispatch location and delivery details.'
+          ? 'This offer stays listed on the global marketplace. Verified buyers can see updated price, stock, delivery details, unverified certification answers, recognized types and willingness to upload.'
           : 'Publishing shares this offer only within your workspace. You can list it on the marketplace separately after publication.'}</p>
       </div>
       <Details fields={{
@@ -392,6 +493,7 @@ function ReviewProduct({ draft, original, files, back, publish }: {
         }).join('\n') || 'None linked',
       }} />
       <DeliverySummary product={draft} />
+      <CertificationSummary attributes={draft.attributes} />
       {!!changed.length && <div className="sp-alert">Evidence changed. Publishing will link the updated
         revisions shown above, even if you only edited stock.</div>}
       {changed.map(id => {
@@ -415,27 +517,84 @@ function ReviewProduct({ draft, original, files, back, publish }: {
   </>;
 }
 
-function UploadForm({ submit }: { submit: (form: FormData) => void }) {
-  return <form onSubmit={e => { e.preventDefault(); submit(new FormData(e.currentTarget)); }}>
+export function UploadForm({ submit, product, supplierName, back, replacement }: {
+  submit: (form: FormData) => void; product?: Edit; supplierName: string; back: () => void; replacement?: Evidence;
+}) {
+  const [certificate, setCertificate] = useState(!!product || !!replacement);
+  const [scope, setScope] = useState(replacement?.scope ?? (product ? 'product' : 'company'));
+  const [references, setReferences] = useState<Fields>({ product: product?.product_name ?? '', company: supplierName,
+    ...(replacement && { [replacement.scope]: replacement.reference }) });
+  return <form onSubmit={e => {
+    e.preventDefault();
+    submit(new FormData(e.currentTarget));
+  }}>
     <div className="sp-body">
+      {!product && !replacement && <label>Document type
+        <select value={certificate ? 'certificate' : 'other'} onChange={e => setCertificate(e.target.value === 'certificate')}>
+          <option value="other">Other evidence</option><option value="certificate">Certificate</option>
+        </select>
+      </label>}
+      <div className="sp-cert-info">
+        <strong>{certificate ? 'Certificate format check' : 'Document safety check'}</strong>
+        <p>Every upload is scanned for malware. {certificate &&
+          'A specialist then compares the certificate with available official reference formats. Authenticity remains unverified.'}</p>
+        <p>Review and publish the fields before linking this file to an offer.</p>
+      </div>
       <label>Original document<input type="file" name="file" required accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" /></label>
       <p>Up to 5 MB. Use an unlocked PDF of up to 5 pages, or a JPG or PNG up to 20 MP.</p>
-      <label>Applies to<select name="scope">
+      {certificate && <input type="hidden" name="purpose" value="certificate" />}
+      {certificate && <label>Business name for comparison (optional)
+        <input name="claimed_supplier" maxLength={200} defaultValue={supplierName} placeholder="Legal or trading name" />
+      </label>}
+      <label>Applies to<select name="scope" value={scope} onChange={e => setScope(e.target.value)}>
         <option value="company">Company</option><option value="product">Product</option><option value="batch">Batch</option>
       </select></label>
-      <label>Reference<input name="reference" required placeholder="Company, product or batch identifier" /></label>
+      <label>Reference<input name="reference" required maxLength={200} placeholder="Company, product or batch identifier"
+        value={references[scope] ?? ''} onChange={e => setReferences({ ...references, [scope]: e.target.value })} /></label>
     </div>
-    <div className="sp-footer"><button className="sp-primary"><Icon name="upload" />Upload document</button></div>
+    <div className="sp-footer">
+      {product && <button type="button" onClick={back}>Back to product</button>}
+      <button className="sp-primary"><Icon name="upload" />{certificate ? 'Upload and check certificate' : 'Upload document'}</button>
+    </div>
   </form>;
 }
 
+function scanLabel(file: Evidence) {
+  return file.scan_status === 'clean' ? 'Malware scan clean' : 'Malware scan pending';
+}
+
+export function CheckReport({ file }: { file: Evidence }) {
+  const check = file.certificate_check;
+  return <section className="sp-cert-info" aria-label="Document checks">
+    <div className="sp-cert-heading">
+      <strong>{scanLabel(file)}</strong>
+      <span className="sp-badge sp-pending">Unverified</span>
+    </div>
+    {check && <>
+      <h3>{checkLabels[check.status]}</h3>
+      {check.reference && <p>Reference format · {check.reference}</p>}
+      <small>Checked · {Number.isFinite(Date.parse(check.checked_at)) ? stamp(check.checked_at) : 'Time unavailable'}
+        {check.pages.length > 0 && ' · Pages ' + check.pages.join(', ')}</small>
+      {!!check.findings.length && <ul>{check.findings.map((finding, i) => <li key={i}>{finding}</li>)}</ul>}
+      {!!Object.keys(check.fields).length && <details>
+        <summary>Suggested certificate fields</summary>
+        <Details fields={check.fields} />
+      </details>}
+      <p>Format checks cannot establish authenticity. Compare each field with the original before publishing.</p>
+    </>}
+  </section>;
+}
+
 function DocumentInfo({ file, save }: { file: Evidence; save: () => void }) {
-  return <div>
-    <h3>{file.name}</h3>
-    <p>{label(file.scope)} · {file.reference}</p>
-    <small>Revision · {file.source_revision}</small>
-    <button className="sp-link" type="button" onClick={save}><Icon name="download" />Download original</button>
-  </div>;
+  return <>
+    <div>
+      <h3>{file.name}</h3>
+      <p>{label(file.scope)} · {file.reference}</p>
+      <small>Revision · {file.source_revision}</small>
+      <button className="sp-link" type="button" onClick={save}><Icon name="download" />Download original</button>
+    </div>
+    <CheckReport file={file} />
+  </>;
 }
 
 function ReviewEvidence({ file, extraction, manual, save, submit }: {
@@ -444,7 +603,7 @@ function ReviewEvidence({ file, extraction, manual, save, submit }: {
   const [rows, setRows] = useState<Pair[]>(() => {
     const suggested = extraction.suggested_fields;
     const names = new Set([...Object.keys(suggested), ...extraction.uncertain_fields, ...Object.keys(file.fields)]);
-    if (!names.size) ['issuer', 'certificate_id', 'covered_product', 'issued_on', 'expires_on'].forEach(key => names.add(key));
+    if (!names.size) ['type', 'issuer', 'certificate_id', 'covered_product', 'issued_on', 'expires_on'].forEach(key => names.add(key));
     return [...names].map(key => {
       const value = Object.hasOwn(suggested, key) ? suggested[key] : undefined;
       return {
@@ -475,46 +634,16 @@ function ReviewEvidence({ file, extraction, manual, save, submit }: {
 }
 
 
-function ImportList({ rows, load, open }: {
-  rows: ImportRow[]; load: (file: File) => void; open: (row: ImportRow) => void;
-}) {
-  return <div className="sp-body">
-    <p>Import new products only. Use prices per unit in major currency units, for example 42.50.
-      Blank unit, currency and profile default to piece, INR and general.</p>
-    <div><a className="sp-link" download="catalogue-template.csv"
-      href={'data:text/csv;charset=utf-8,' + encodeURIComponent(columns.join(',') + '\r\n')}>
-      <Icon name="download" />Download template</a>
-      <small>Use attribute.color or another attribute.* column for extra fields.</small>
-    </div>
-    <label>CSV file<input type="file" accept=".csv,text/csv" onChange={e => {
-      const file = e.target.files?.[0];
-      if (file) load(file);
-      e.target.value = '';
-    }} /></label>
-    {!!rows.length && <div>
-      <h3>{rows.filter(row => !row.issue && !row.published && !row.unconfirmed).length} ready · {rows.filter(row => row.published).length} published</h3>
-      <p>Review and publish one row at a time. Closing this window or choosing a new file clears this list.</p>
-      {rows.map(({ row, edit, issue, published, unconfirmed }, i) => <div key={row} className="sp-line">
-        <div><strong>{row}. {edit.product_name || 'Missing name'}</strong>
-          <small>{edit.supplier_name} · {edit.quantity} {edit.unit} · {edit.currency} {edit.price}</small>
-          {issue && !published && <small className="sp-warning">{issue}</small>}
-          {unconfirmed && !published && <small className="sp-warning">Publication unconfirmed. Review this row to retry safely.</small>}</div>
-        {published ? <span className="sp-badge">Published</span> :
-          <button onClick={() => open(rows[i])}>{issue ? 'Correct' : 'Review'}</button>}
-      </div>)}
-    </div>}
-  </div>;
-}
-
-type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: ImportRow[]; row?: number; listing?: Listing };
+type Editing = { value: Edit; original?: Offer; stock?: boolean; batch?: boolean; listing?: Listing; recentId?: string };
+type EvidenceContext = { product?: Editing };
 type Panel =
   | { kind: 'marketplace'; offer: Offer }
-  | { kind: 'import'; rows: ImportRow[] }
+  | { kind: 'batch' }
   | ({ kind: 'edit' } & Editing)
   | ({ kind: 'review'; draft: Draft; retry: Awaited<ReturnType<typeof retryIdentity>> } & Editing)
-  | { kind: 'upload' }
-  | { kind: 'document'; file: Evidence }
-  | { kind: 'fields'; file: Evidence; extraction: Extraction; manual: boolean };
+  | ({ kind: 'upload'; replacement?: Evidence } & EvidenceContext)
+  | ({ kind: 'document'; file: Evidence } & EvidenceContext)
+  | ({ kind: 'fields'; file: Evidence; extraction: Extraction; manual: boolean } & EvidenceContext);
 
 function ProductTable({ offers, files, edit, marketplace }: {
   offers: Offer[]; files: Evidence[]; edit: (offer: Offer, stock: boolean) => void;
@@ -549,6 +678,8 @@ function ProductTable({ offers, files, edit, marketplace }: {
       </td>
       <td data-label="Unit price">{money(p)}<small>per {p.unit}</small></td>
       <td data-label="Evidence"><span>{p.evidence_ids.length ? p.evidence_ids.length + ' linked' : 'None'}</span>
+        <small className="sp-warning">Unverified{p.attributes.certified === 'yes' && p.attributes.certifications
+          ? ' · ' + p.attributes.certifications : ''}</small>
         {evidenceChanged(p, evidence) ?
           <small className="sp-warning">Evidence changed. Review and republish to restore buyer visibility.</small> :
           !!p.invalid_evidence_ids?.length && <small className="sp-warning">Check evidence. Edit the links to restore buyer visibility.</small>}
@@ -577,7 +708,9 @@ function EvidenceTable({ files, open }: { files: Evidence[]; open: (file: Eviden
       <td data-label="Applies to">{label(file.scope)}</td>
       <td data-label="Reference">{file.reference}</td>
       <td data-label="Status">{file.status === 'published' ? <span className="sp-badge">Published</span> :
-        <span className="sp-badge sp-pending">Uploaded</span>}</td>
+        <span className="sp-badge sp-pending">Uploaded</span>}
+        <small>{scanLabel(file)}</small>
+        <small className="sp-warning">{file.certificate_check && checkLabels[file.certificate_check.status] + ' · '}Unverified</small></td>
       <td><button onClick={() => open(file)}>{file.status === 'published' ? 'View details' : 'Review document'}</button></td>
     </tr>)}</tbody>
   </table>;
@@ -606,10 +739,20 @@ function Catalogue({ session, supplierId, select }: {
   const [query, search] = useState('');
   const [filter, setFilter] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null);
+  const product = panel && 'product' in panel ? panel.product : undefined;
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const name = offers[0]?.supplier_name ?? '';
+  const storageKey = batchKey(session, supplierId);
+  const [rows, setRows] = useState<BatchRow[]>(() => restoreBatch(storageKey));
+  const [saved, setSaved] = useState(true);
+  const [summary, setSummary] = useState('');
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -639,11 +782,19 @@ function Catalogue({ session, supplierId, select }: {
     setPanel(next); setError(''); setNotice('');
   }
   function close() {
+    if (product) {
+      open({ ...product, kind: 'edit' });
+      return;
+    }
     // A lost response may mean the change took effect. Discard the old
     // revision and reload before allowing a new visibility decision.
     if (panel?.kind === 'marketplace' && error) refreshCatalogue();
-    if (panel && (panel.kind === 'edit' || panel.kind === 'review') && panel.batch)
-      open({ kind: 'import', rows: panel.batch });
+    if (panel?.kind === 'edit' && panel.batch) open({ kind: 'batch' });
+    else if (panel?.kind === 'batch') {
+      changeRows(rows.filter(row => !row.published).map(row => ({ ...row, selected: false })));
+      setSummary('');
+      open(null);
+    }
     else open(null);
   }
   async function run(task: string, action: () => Promise<void>) {
@@ -654,10 +805,59 @@ function Catalogue({ session, supplierId, select }: {
     catch (err) { setError(message(err)); }
     finally { setBusy(''); }
   }
+  function changeRows(next: BatchRow[]) {
+    if (!mounted.current) return;
+    setSaved(saveBatch(storageKey, next));
+    setRows(next);
+  }
+  function editRow(row?: BatchRow) {
+    open({ kind: 'edit', batch: true, value: row?.edit ?? startEdit(name),
+      listing: !row && session.voice ? { manual: {} } : undefined });
+  }
+  function addRows(incoming: BatchRow[]) {
+    const next = appendRows(rows, incoming, supplierId, offers);
+    const count = next.length - rows.length;
+    changeRows(next);
+    setSummary(count + ' added · ' + (incoming.length - count) + ' exact duplicates skipped.');
+    open({ kind: 'batch' });
+  }
+  function saveRow(edit: Edit, another = false) {
+    const previous = rows.find(row => row.edit.publishKey === edit.publishKey);
+    const updated = reviewRow(edit, supplierId, previous?.required);
+    try {
+      if (previous) {
+        const other = rows.filter(row => row !== previous);
+        if (appendRows(other, [updated], supplierId, offers).length === other.length)
+          throw Error('This product already appears in the batch or catalogue.');
+        changeRows(rows.map(row => row === previous ? updated : row));
+        setSummary('Row updated. Select it again when ready.');
+        open({ kind: 'batch' });
+      } else addRows([updated]);
+      if (another) editRow();
+    } catch (error) { setError(message(error)); }
+  }
+  function publishBatch() {
+    return run('Preparing selected products…', async () => {
+      let published = 0;
+      await publishSelected(rows, supplierId, files, {
+        active: () => mounted.current, progress: setBusy,
+        draft: body => api<Draft>(session, '/catalogue', body),
+        publish: (id, body) => api<Offer>(session, '/catalogue/' + encodeURIComponent(id) + '/publish', body),
+        update(next, offer) {
+          changeRows(next);
+          if (offer) {
+            published++;
+            setOffers(prev => [offer, ...prev.filter(item => item.offer_id !== offer.offer_id)]);
+          }
+        },
+      });
+      setSummary(published + ' published this time. Review remaining rows before retrying.');
+    });
+  }
   function saveDraft(edit: Editing) {
     return run('Saving draft…', async () => {
       const body = { ...productInput(edit.value, supplierId, edit.original), offer_id: edit.original?.offer_id };
-      const retry = await retryIdentity(session, 'offer', [body, edit.original?.source_revision, edit.row], edit.value.publishKey);
+      const retry = await retryIdentity(session, 'offer', [body, edit.original?.source_revision, undefined], edit.value.publishKey);
       const draft = await api<Draft>(session, '/catalogue', { ...body, idempotency_key: retry.draftKey });
       if (draft.supplier_id !== supplierId || (edit.original && draft.offer_id !== edit.original.offer_id))
         throw Error('Draft does not match the selected offer.');
@@ -671,18 +871,14 @@ function Catalogue({ session, supplierId, select }: {
       open({ ...edit, value: { ...edit.value, publishKey: retry.key }, kind: 'review', draft, retry });
     });
   }
-  function publish({ draft, original, batch, row, value, retry }: Extract<Panel, { kind: 'review' }>) {
+  function publish({ draft, original, retry }: Extract<Panel, { kind: 'review' }>) {
     return run('Publishing offer…', async () => {
       const result = await submitWrite(retry, () => api<Offer>(session, '/catalogue/' + encodeURIComponent(draft.offer_id) + '/publish', {
         draft_id: draft.draft_id, expected_revision: original?.source_revision ?? null, idempotency_key: retry.key,
-      }), () => {
-        if (batch) setPanel(prev => prev?.kind === 'review' ? { ...prev,
-          batch: batch.map(r => r.row === row ? { ...r, edit: value, issue: '', unconfirmed: true } : r),
-        } : prev);
-      });
+      }));
       if (result.supplier_id !== supplierId || result.offer_id !== draft.offer_id) throw Error('Unexpected offer. Refresh to check publication.');
       setOffers(prev => [result, ...prev.filter(p => p.offer_id !== result.offer_id)]);
-      open(batch ? { kind: 'import', rows: batch.map(r => r.row === row ? { ...r, edit: value, published: true } : r) } : null);
+      open(null);
       switchView(false);
       setNotice(result.product_name + ' published with ' + stockText(result) + ' available. ' +
         (result.marketplace ? 'The marketplace listing has been updated.' : 'Visible only in this workspace.'));
@@ -702,20 +898,18 @@ function Catalogue({ session, supplierId, select }: {
   function recordFile(file: Evidence) {
     if (file.supplier_id !== supplierId) throw Error('This document is unavailable for the selected supplier.');
     setFiles(prev => [file, ...prev.filter(f => f.file_id !== file.file_id)]);
-    switchView(true);
+    if (!product) switchView(true);
   }
   function upload(data: FormData) {
-    return run('Uploading document…', async () => {
-      const original = data.get('file');
-      if (!(original instanceof File) || !original.size || original.size > 5 * 1024 * 1024)
-        throw Error('Choose a nonempty document up to 5 MB.');
-      data.set('supplier_id', supplierId);
-      const retry = await retryIdentity(session, 'upload', [supplierId, data.get('scope'),
-        String(data.get('reference')).trim(), original.name, original.type, await digest(await original.arrayBuffer())]);
-      data.set('idempotency_key', retry.key);
-      const file = await submitWrite(retry, () => api<Evidence>(session, '/files', data));
+    return run('Preparing document…', async () => {
+      const file = await uploadEvidence(session, supplierId, data, body => {
+        setBusy(body.get('purpose') === 'certificate'
+          ? 'Uploading certificate · Waiting for the malware scan and specialist format check…'
+          : 'Uploading document · Waiting for the malware scan…');
+        return api<Evidence>(session, '/files', body);
+      });
       recordFile(file);
-      open({ kind: 'document', file });
+      open({ kind: 'document', file, product: product && { ...product, recentId: file.file_id } });
     });
   }
   function extract(file: Evidence, manual: boolean) {
@@ -725,7 +919,7 @@ function Catalogue({ session, supplierId, select }: {
       });
       if (file.file_id !== extraction.file_id || file.source_revision !== extraction.source_revision)
         throw Error('The document changed. Close this window and refresh before reviewing it.');
-      open({ kind: 'fields', file, extraction, manual });
+      open({ kind: 'fields', file, extraction, manual, product });
     });
   }
   function confirmFields(extraction: Extraction, rows: Pair[]) {
@@ -735,7 +929,13 @@ function Catalogue({ session, supplierId, select }: {
       const file = await api<Evidence>(session, '/extractions/' + encodeURIComponent(extraction.extraction_id) + '/publish', {
         expected_revision: extraction.source_revision, fields, reviewed: true, idempotency_key: extraction.extraction_id,
       });
+      if (file.file_id !== extraction.file_id || file.status !== 'published')
+        throw Error('Could not confirm publication of the selected document.');
       recordFile(file);
+      if (product) {
+        open({ ...product, kind: 'edit', recentId: file.file_id });
+        return;
+      }
       open(null);
       const affected = offers.filter(p => p.evidence_ids.includes(file.file_id)).length;
       setNotice(file.name + ' published. ' + (affected
@@ -780,26 +980,51 @@ function Catalogue({ session, supplierId, select }: {
           <MarketplaceReview offer={current.offer} workspace={session.workspace_name || session.workspace_id}
             confirm={() => updateVisibility(current.offer)} close={close} busy={busy} error={error} />];
       case 'edit':
-        return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.row ? 'Review row ' + current.row : 'Add product',
-          <ProductForm value={current.value} change={changeProduct}
+        return [current.stock ? 'Update stock' : current.original ? 'Edit product' : current.batch ? 'Product in batch' : 'Add product',
+          <ProductForm key={current.value.publishKey} value={current.value} change={changeProduct}
+            batch={!!current.batch} addAnother={() => saveRow(current.value, true)}
+            acceptBatch={!current.original && current.listing ? event => {
+              try { addRows(voiceRows(event, supplierId, { value: current.value, listing: current.listing! })); }
+              catch (error) { setError(message(error)); }
+            } : undefined}
+            upload={() => open({ kind: 'upload', product: current })}
+            recent={files.find(file => file.file_id === current.recentId)}
+            review={file => open({ kind: 'document', file, product: current })}
             assistant={current.listing && { session, supplierId, listing: current.listing, busy: !!busy,
               onDraft: fillProduct, onRestart: restartListing }}
-            stock={!!current.stock} files={files} submit={() => saveDraft(current)} cancel={close} />];
+            stock={!!current.stock} files={files}
+            submit={() => current.batch ? saveRow(current.value) : saveDraft(current)} cancel={close} />];
       case 'review':
         return ['Review offer', <ReviewProduct {...current} files={files} publish={() => publish(current)}
           back={() => open({ ...current, kind: 'edit', listing: current.listing && {
             manual: current.listing.manual, baseline: current.value,
           } })} />];
-      case 'import':
-        return ['Import CSV', <ImportList rows={current.rows} load={file => run('Reading CSV…', async () => {
-          open({ kind: 'import', rows: [] });
-          if (file.size > 2 * 1024 * 1024) throw Error('Choose a CSV up to 2 MB.');
-          open({ kind: 'import', rows: parseCsv(await file.text(), supplierId, name) });
-        })} open={({ row, edit }) => open({ kind: 'edit', value: edit, row, batch: current.rows })} />];
+      case 'batch':
+        return ['Review products', <SupplierBatch rows={rows} files={files} supplierId={supplierId} name={name} voice={session.voice}
+          add={items => {
+            try { addRows(items); return true; }
+            catch (error) { setError(message(error)); return false; }
+          }}
+          saved={saved} summary={summary} edit={editRow} change={changeRows} publish={publishBatch} close={close}
+          load={file => run('Reading CSV…', async () => {
+            if (file.size > 2 * 1024 * 1024) throw Error('Choose a CSV up to 2 MB.');
+            addRows(parseCsv(await file.text(), supplierId, name));
+          })} />];
       case 'upload':
-        return ['Upload evidence', <UploadForm submit={upload} />, standby];
+        return [product || current.replacement ? 'Upload certificate' : 'Upload evidence', <UploadForm submit={upload} replacement={current.replacement}
+          product={product?.value} supplierName={product?.value.supplier_name ?? name} back={close} />];
       case 'document': {
         const { file } = current;
+        if (requiresCorrection(file)) return ['Certificate needs attention', <>
+          <div className="sp-body">
+            <DocumentInfo file={file} save={() => original(file)} />
+            <p className="sp-alert">This file stays private. Upload a corrected original before publishing or linking it.</p>
+          </div>
+          <div className="sp-footer">
+            <button onClick={close}>{product ? 'Back to product' : 'Close'}</button>
+            <button className="sp-primary" onClick={() => open({ kind: 'upload', product, replacement: file })}>Upload replacement</button>
+          </div>
+        </>];
         return [file.status === 'published' ? 'Published evidence' : 'Review document', <>
           <div className="sp-body">
             <DocumentInfo file={file} save={() => original(file)} />
@@ -809,6 +1034,7 @@ function Catalogue({ session, supplierId, select }: {
             </>}
           </div>
           <div className="sp-footer">
+            {product && <button onClick={close}>Back to product</button>}
             <button className={session.extraction ? '' : 'sp-primary'} onClick={() => extract(file, true)}>
               {file.status === 'published' ? 'Edit manually' : 'Enter manually'}</button>
             {session.extraction && <button className="sp-primary" onClick={() => extract(file, false)}>Extract fields</button>}
@@ -844,11 +1070,12 @@ function Catalogue({ session, supplierId, select }: {
           </select></label> : <p>{name && name + ' · '}Supplier ID {supplierId}</p>}
       </div>
       <div className="sp-actions">
-        {!documents && <button disabled={!ready} onClick={() => open({ kind: 'import', rows: [] })}><Icon name="upload" />Import CSV</button>}
+        {!documents && <button disabled={!ready} onClick={() => open({ kind: 'batch' })}>
+          <Icon name="box" />{rows.length ? 'Review drafts (' + rows.length + ')' : 'Add multiple'}</button>}
         <button className="sp-primary" disabled={!ready} onClick={add}
           aria-describedby={!documents && session.voice ? 'sp-entry' : undefined}>
           <Icon name={documents ? 'upload' : 'add'} />{action}</button>
-        {!documents && session.voice && <small id="sp-entry">Add a product by voice, text or form.</small>}
+        {!documents && <small id="sp-entry">Use a form, {session.voice && 'voice, text or '}CSV import.</small>}
       </div>
     </div>
     <div className="sp-tabs" role="group" aria-label="Catalogue views">

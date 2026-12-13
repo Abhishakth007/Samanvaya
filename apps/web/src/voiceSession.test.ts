@@ -1,7 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendCaption, startVoice, type Caption } from './voiceSession';
+import type { BuyerBatchEvent, CertificationHelpEvent, SupplierBatchEvent } from './Voice';
 
 vi.mock('./api', () => ({ token: async () => 'test' }));
+
+const listings: SupplierBatchEvent = {
+  type: 'supplier_batch', summary: 'Two drafts to review',
+  rows: [
+    {fields: {product_name: 'Paper', certified: 'yes', certifications: 'FSC, PEFC', upload_ready: 'no'},
+      missing: ['price'], summary: 'Price needed'},
+    {fields: {product_name: 'Ink', certified: 'no'}, missing: ['quantity'], invalid: ['quantity'],
+      summary: 'Check quantity'},
+  ],
+};
+const basket: BuyerBatchEvent = {
+  type: 'buyer_batch', summary: 'Two products',
+  items: [
+    {product: 'Paper', unit: 'kg', quantity: '40', budget: '800', currency: 'INR', profile: 'general',
+      destination: 'Delhi', deadline: '2030-02-01', required_evidence: ['FSC', 'PEFC']},
+    {product: 'Ink'},
+  ],
+};
 
 describe('Live captions', () => {
   it('skips empty finals before a tool result and shows the next turn once', () => {
@@ -118,6 +137,124 @@ describe('Live conversation', () => {
     socket.receive({type: 'tool', name: 'fill_listing', state: 'started'});
     socket.receive({type: 'supplier_draft', fields: {}, missing: [], summary: ''});
     expect(callbacks.event).not.toHaveBeenCalled();
+  });
+
+  it('relays supplier certification help and specialist activity without changing the draft', async () => {
+    const {connect, socket, callbacks, track} = setup();
+    const session = await connect('voice', 'supplier');
+    const tool = {type: 'tool', name: 'explain_certification', state: 'started'};
+    const activity = {type: 'activity', tool: tool.name, agent: 'evidence', state: 'started', label: 'Checking guides'};
+    const help: CertificationHelpEvent = {
+      type: 'certification_help', summary: 'Check food eligibility.', sources: ['foscos', 'apeda', 'nsws'],
+    };
+    const general = {...help, summary: 'Ask your local regulator.', sources: []};
+    const expected = [tool, activity, help, {...activity, state: 'completed'}, {...tool, state: 'completed'}, general];
+    for (const event of expected) socket.receive(event);
+    expect(callbacks.event.mock.calls.map(([event]) => event)).toEqual(expected);
+    expect(callbacks.done).not.toHaveBeenCalled();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledOnce();
+    session.stop();
+    socket.receive(help);
+    expect(callbacks.event).toHaveBeenCalledTimes(expected.length);
+  });
+
+  it('never forwards supplier guidance, its tool or its activity to buyers', async () => {
+    const {connect, socket, callbacks} = setup();
+    await connect('text', 'buyer');
+    socket.receive({type: 'tool', name: 'explain_certification', state: 'started'});
+    socket.receive({type: 'activity', tool: 'explain_certification', agent: 'evidence', state: 'started', label: 'Check'});
+    socket.receive({type: 'certification_help', summary: 'Check the product list.', sources: ['bis']});
+    socket.receive({type: 'tool', name: 'explain_certification', state: 'completed'});
+    expect(callbacks.event).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed guidance and forwards only the declared help fields', async () => {
+    const {connect, socket, callbacks} = setup();
+    const session = await connect('text', 'supplier');
+    const help = {type: 'certification_help', summary: 'Check the product list.', sources: ['bis']};
+    for (const sources of [undefined, null, 'bis', ['bis', 'https://example.invalid'], [1], [{}],
+      ['constructor'], ['__proto__'], ['toString']]) {
+      socket.receive({...help, sources});
+    }
+    for (const summary of [null, ' ', 1, []]) socket.receive({...help, summary});
+    socket.receive({...help, url: 'https://example.invalid', certified: 'yes'});
+    session.cancel();
+    socket.receive(help);
+    expect(callbacks.event).toHaveBeenCalledExactlyOnceWith(help);
+  });
+
+  it('keeps supplier batch drafts, correction flags and single certification answers separate', async () => {
+    const {connect, socket, callbacks} = setup();
+    const session = await connect('text', 'supplier');
+    const single = {type: 'supplier_draft', ...listings.rows[0]};
+    const tool = {type: 'tool', name: 'fill_listings', state: 'started'};
+    const activity = {type: 'activity', tool: tool.name, agent: 'listing', state: 'started', label: 'Checking drafts'};
+    const expected = [single, tool, activity, listings, {...tool, state: 'completed'}];
+    socket.receive(basket);
+    socket.receive({...tool, name: 'prepare_basket'});
+    for (const event of expected) socket.receive(event);
+    expect(callbacks.event.mock.calls.map(([event]) => event)).toEqual(expected);
+    expect(callbacks.done).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledOnce();
+    session.stop();
+    socket.receive(listings);
+    expect(callbacks.event).toHaveBeenCalledTimes(expected.length);
+  });
+
+  it('relays a buyer basket and actual tool updates without searching or opening a review', async () => {
+    const {connect, socket, callbacks, track} = setup();
+    const session = await connect();
+    const tool = {type: 'tool', name: 'prepare_basket', state: 'started'};
+    const activity = {type: 'activity', tool: tool.name, agent: 'manager', state: 'completed', label: 'Items noted'};
+    const full = {...basket, items: Array(6).fill(basket.items).flat()};
+    const expected = [tool, basket, activity, {...tool, state: 'completed'}, full];
+    socket.receive(listings);
+    socket.receive({...tool, name: 'fill_listings'});
+    for (const event of expected) socket.receive(event);
+    expect(callbacks.event.mock.calls.map(([event]) => event)).toEqual(expected);
+    expect(callbacks.done).not.toHaveBeenCalled();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledOnce();
+    session.stop();
+    socket.receive(basket);
+    expect(callbacks.event).toHaveBeenCalledTimes(expected.length);
+  });
+
+  it('rejects malformed supplier batches in full without losing the next valid snapshot', async () => {
+    const {connect, socket, callbacks} = setup();
+    await connect('text', 'supplier');
+    const row = listings.rows[0];
+    for (const rows of [null, [row], Array(13).fill(row), [row, null], [row, []],
+      [row, {...row, invalid: [false]}], [row, {...row, missing: 'price'}],
+      [row, {...row, summary: null}], [row, {...row, published: true}]]) {
+      socket.receive({...listings, rows});
+    }
+    for (const fields of [{supplier_id: 'other'}, {price: 2}, {certified: 'verified'},
+      {upload_ready: 'maybe'}, {certifications: ['FSC']}, null, []]) {
+      socket.receive({...listings, rows: [row, {...row, fields}]});
+      socket.receive({type: 'supplier_draft', ...row, fields});
+    }
+    socket.receive({...listings, summary: {}});
+    socket.receive(listings);
+    expect(callbacks.event).toHaveBeenCalledExactlyOnceWith(listings);
+    expect(callbacks.done).not.toHaveBeenCalled();
+  });
+
+  it('rejects buyer batches with invalid counts, nested data or extra authority fields', async () => {
+    const {connect, socket, callbacks} = setup();
+    await connect('text');
+    const first = basket.items[0];
+    for (const items of [undefined, {}, [first], Array(13).fill(first), [first, []], [first, null],
+      [first, {quantity: 1}], [first, {product: {name: 'Ink'}}], [first, {supplier_id: 'other'}],
+      [first, {required_evidence: 'FSC'}], [first, {required_evidence: [null]}], [first, {approve: 'yes'}]]) {
+      socket.receive({...basket, items});
+    }
+    socket.receive({...basket, summary: false});
+    socket.receive({...basket, workspace_id: 'other'});
+    socket.receive(basket);
+    expect(callbacks.event).toHaveBeenCalledExactlyOnceWith(basket);
+    expect(callbacks.done).not.toHaveBeenCalled();
   });
 
   it('rejects unexpected supplier fields and non-string prices', async () => {

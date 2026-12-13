@@ -1,28 +1,63 @@
 import { token } from './api';
+import { isCertificationSource } from './CertificationHelp';
 import { MicrophoneGate } from './microphoneGate';
-import type { ConversationEvent, LiveActivity, SupplierDraftEvent } from './Voice';
+import type { BuyerBatchEvent, CertificationHelpEvent, ConversationEvent, LiveActivity,
+  SupplierBatchEvent, SupplierDraftEvent } from './Voice';
 
 const listingFields = ['supplier_name', 'product_name', 'quantity', 'unit', 'price',
   'currency', 'profile_id', 'lead_days', 'expires_on', 'origin_city', 'origin_state', 'origin_country',
-  'interstate', 'interstate_days', 'international', 'international_days', 'export_countries'] as const;
+  'interstate', 'interstate_days', 'international', 'international_days', 'export_countries',
+  'certified', 'certifications', 'upload_ready'] as const;
 export type ListingField = typeof listingFields[number];
 
-function isListingSnapshot(value: SupplierDraftEvent) {
-  return value.fields && typeof value.fields === 'object' && !Array.isArray(value.fields) &&
+const basketFields = ['product', 'quantity', 'unit', 'destination', 'deadline', 'currency', 'budget', 'profile'] as const;
+export type BasketField = typeof basketFields[number];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(entry => typeof entry === 'string');
+}
+
+function isListingSnapshot(value: Record<string, unknown>) {
+  return isRecord(value.fields) &&
     Object.entries(value.fields).every(([key, field]) =>
-      listingFields.includes(key as ListingField) && typeof field === 'string') &&
-    Array.isArray(value.missing) && value.missing.every(field => typeof field === 'string') &&
-    typeof value.summary === 'string';
+      listingFields.includes(key as ListingField) && typeof field === 'string' &&
+      (key !== 'certified' && key !== 'upload_ready' || field === 'yes' || field === 'no')) &&
+    isStringList(value.missing) && typeof value.summary === 'string';
+}
+
+function isBasketItem(value: unknown): value is BuyerBatchEvent['items'][number] {
+  return isRecord(value) && Object.entries(value).every(([key, field]) =>
+    key === 'required_evidence' ? isStringList(field) :
+      basketFields.includes(key as BasketField) && typeof field === 'string');
+}
+
+// Keep problem drafts in order. A malformed frame must never produce a partial batch.
+function isBatch(value: unknown): value is SupplierBatchEvent | BuyerBatchEvent {
+  if (!isRecord(value) || typeof value.summary !== 'string') return false;
+  const key = value.type === 'supplier_batch' ? 'rows' : 'items';
+  if (Object.keys(value).some(name => !['type', key, 'summary'].includes(name))) return false;
+  const entries = value[key];
+  if (!Array.isArray(entries) || entries.length < 2 || entries.length > 12) return false;
+  if (value.type === 'buyer_batch') return entries.every(isBasketItem);
+  return value.type === 'supplier_batch' && entries.every(row => isRecord(row) &&
+    Object.keys(row).every(name => ['fields', 'missing', 'invalid', 'summary'].includes(name)) &&
+    (row.invalid === undefined || isStringList(row.invalid)) && isListingSnapshot(row));
 }
 
 export type Caption = { type: 'transcript' | 'assistant' | 'typed'; text: string; final: boolean };
 export type Mode = 'voice' | 'text' | Recognizer;
+type VoiceEvent = ConversationEvent | SupplierDraftEvent | SupplierBatchEvent | BuyerBatchEvent |
+  CertificationHelpEvent | LiveActivity;
 type Callbacks = {
   phase: (phase: Phase) => void;
   caption: (line: Caption) => void;
   speaking: (active: boolean) => void;
   dictation: (text: string) => void;
-  event: (event: ConversationEvent | SupplierDraftEvent | LiveActivity) => void;
+  event: (event: VoiceEvent) => void;
   done: (error: string) => void;
 };
 
@@ -274,12 +309,23 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
             callbacks.caption({ type: 'assistant', text: '', final: true });
             break;
           case 'activity':
+            if (message.tool === 'explain_certification' && side !== 'supplier') break;
             if (['manager', 'safety', 'catalogue', 'listing', 'delivery', 'evidence', 'pricing'].includes(message.agent)
                 && ['started', 'completed', 'failed', 'blocked'].includes(message.state)
                 && typeof message.tool === 'string' && typeof message.label === 'string') callbacks.event(message);
             break;
+          case 'certification_help':
+            if (side === 'supplier' && !finishing && typeof message.summary === 'string' && message.summary.trim()
+                && Array.isArray(message.sources) && message.sources.every(isCertificationSource)) {
+              callbacks.event({type: 'certification_help', summary: message.summary, sources: message.sources});
+            }
+            break;
           case 'supplier_draft':
             if (side === 'supplier' && isListingSnapshot(message)) callbacks.event(message);
+            break;
+          case 'supplier_batch':
+          case 'buyer_batch':
+            if (!finishing && message.type === side + '_batch' && isBatch(message)) callbacks.event(message);
             break;
           case 'review_offer':
             if (side !== 'buyer' || finishing || !message.offer_id || !message.run_id) return;
@@ -288,8 +334,8 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
             callbacks.event(message);
             break;
           case 'tool': {
-            const listing = message.name === 'fill_listing';
-            if (typeof message.name !== 'string' || (side === 'supplier' ? !listing : listing)) break;
+            const supplierTool = ['fill_listing', 'fill_listings', 'explain_certification'].includes(message.name);
+            if (typeof message.name !== 'string' || (side === 'supplier') !== supplierTool) break;
             if (message.state === 'started' || message.state === 'completed') callbacks.event(message);
             break;
           }

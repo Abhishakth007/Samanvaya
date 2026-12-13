@@ -1197,6 +1197,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pypdf" },
     { name = "python-multipart" },
+    { name = "requests" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -1215,6 +1216,7 @@ requires-dist = [
     { name = "pillow", specifier = "==13.0.0" },
     { name = "pypdf", specifier = "==7.3.1" },
     { name = "python-multipart", specifier = "==0.0.34" },
+    { name = "requests", specifier = "==2.34.2" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.56.0" },
 ]
 

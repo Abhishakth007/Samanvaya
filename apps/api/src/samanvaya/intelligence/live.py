@@ -134,7 +134,7 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, scope: Li
                 message = Message.model_validate_json(raw)
             except ValidationError:
                 raise WebSocketException(1008) from None
-            if await scope.receive_user(message.text):
+            if await scope.typed(message.text):
                 await session.send_realtime_input(text=message.text)
             continue
 
@@ -163,7 +163,7 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 tools.cancel(message.tool_call_cancellation.ids or [])
             content = message.server_content
             if content and content.interrupted:
-                scope.reset()
+                scope.interrupt()
                 await ws.send_json({"type": "interrupted"})
             speech = content.input_transcription if content else None
             if speech and (speech.text or speech.finished):

@@ -8,9 +8,12 @@ from decimal import Decimal, localcontext
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import delivery, sourcing, supplier, trade_policy
+from . import delivery, marketplace, sourcing, supplier, trade_policy
 from .access import require_role
-from .evidence_policy import checked_evidence_labels, evidence_label
+from .evidence_policy import (
+    VERIFICATION_UNAVAILABLE, checked_evidence_labels, evidence_label,
+    requires_verified_certificate,
+)
 from .matching import matches_product, product_terms, spoken_unit, units_match
 from .ports import RequestContext
 from .store import store
@@ -76,7 +79,7 @@ def _catalogue(ctx: RequestContext, product: str) -> list[dict]:
                     or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", row["quantity"])
                     or Decimal(row["quantity"]) <= 0
                     or type(row["price_minor"]) is not int or row["price_minor"] < 0
-                    or not matches_product(row, terms)):
+                    or not matches_product(sourcing._product(row), terms)):
                 continue
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
@@ -158,7 +161,7 @@ def _details(ctx: RequestContext, rows: list[dict], fields: dict, versions=None)
     for i, offer in enumerate(rows[:_LIMIT], 1):
         records = _evidence(ctx, offer, versions)
         item = {k: offer.get(k) for k in (*_CARD, "observed_at", "published_at", "expires_at")}
-        item["attributes"] = delivery.public_attributes(offer.get("attributes", {}))
+        item["attributes"] = marketplace.buyer_attributes(offer.get("attributes", {}))
         item.update(delivery.resolve(offer, fields.get("destination", "")).details())
         if offer.get("marketplace"):
             item["marketplace"] = True
@@ -187,6 +190,8 @@ def _preview_summary(offers: list[dict], count: int, fields: dict) -> str:
     if fields.get("destination"):
         summary += " " + delivery.resolve(first, fields["destination"]).summary()
     summary += " Stock is time-sensitive. Confirm availability, freight, taxes and delivery."
+    if any("certification_status" in offer["attributes"] for offer in offers):
+        summary += " " + marketplace.CLAIM_NOTICE
     if any(offer["evidence_count"] for offer in offers):
         summary += " Evidence authenticity is unverified."
     if not fields.get("destination"):
@@ -211,6 +216,8 @@ class Conversation:
             raise ValueError("Conversation owner changed.")
         if name == "review_offer":
             return await self._review(args)
+        if name == "prepare_basket":
+            return await self._prepare_basket(args)
         if name == "lookup_catalogue" and set(args) != {"product"}:
             raise ValueError("Specify only the product.")
         if name not in {"lookup_catalogue", "search_offers"} or not args.keys() <= _FIELDS:
@@ -257,7 +264,8 @@ class Conversation:
             if body:
                 return await self._search(body)
         rows = []
-        if 0 < len(product) <= 500 and product_terms(product):
+        verified_only = requires_verified_certificate(self._fields)
+        if not verified_only and 0 < len(product) <= 500 and product_terms(product):
             rows = await run_in_threadpool(_catalogue, self.ctx, product)
         destination = self._fields.get("destination", "")
         available = [row for row in rows if delivery.resolve(row, destination).status != "unsupported"]
@@ -274,6 +282,8 @@ class Conversation:
             fields.pop("quantity", None)
         offers = await run_in_threadpool(_details, self.ctx, rows, fields)
         summary = _preview_summary(offers, len(rows), fields)
+        if verified_only:
+            summary = VERIFICATION_UNAVAILABLE
         if unsupported:
             summary = ("The matching suppliers don’t deliver to this destination. "
                        "Is there another delivery location you can use?")
@@ -294,6 +304,85 @@ class Conversation:
         return {"status": "catalogue" if lookup and not invalid else "needs_input",
                 "summary": summary, "offers": offers, "match_count": len(rows),
                 "missing": missing, "invalid": invalid}
+
+    @staticmethod
+    def _basket_item(raw: dict) -> dict:
+        """Copy one partial requirement without borrowing fields from any other item."""
+        if not isinstance(raw, dict) or not raw or not raw.keys() <= _FIELDS:
+            raise ValueError("Use only buyer search fields in each item.")
+
+        def text(value: object, limit: int) -> str:
+            if not isinstance(value, str) or len(value) > limit or not value.strip().isprintable():
+                raise ValueError("Use short, single-line text for each field.")
+            return value.strip()
+
+        item = {}
+        for key, value in raw.items():
+            if key == "required_evidence":
+                if not isinstance(value, list) or len(value) > 20:
+                    raise ValueError("Use up to 20 evidence labels per item.")
+                item[key] = [text(label, 160) for label in value]
+                continue
+            value = text(value, 500)
+            if key == "profile":
+                value = value.lower()
+            elif key == "currency":
+                value = value.upper()
+            elif key == "unit":
+                value = spoken_unit(value)
+            item[key] = value
+        if not any(item.values()):
+            raise ValueError("Include at least one detail for each item.")
+        return item
+
+    async def _prepare_basket(self, args: dict) -> dict:
+        """Replace the entire review snapshot on each turn. The desk owns comparison."""
+        from .evidence_policy import VERIFIED_CERTIFICATE
+
+        self._reviewable.clear()
+        self._fields.clear()
+        self._basis.clear()
+        if not isinstance(args, dict) or args.keys() != {"items"}:
+            raise ValueError("Specify only the full list of items.")
+        raw = args["items"]
+        if not isinstance(raw, list) or not 2 <= len(raw) <= 12:
+            raise ValueError("Include 2 to 12 items for review.")
+        items = [self._basket_item(row) for row in raw]
+        for item in items:
+            if sourcing._prohibited_request(item) or any(
+                trade_policy.prohibited_trade(item[key])
+                for key in ("quantity", "budget", "deadline", "profile", "currency") if key in item
+            ):
+                await self.emit({"type": "notice", "message": trade_policy.REFUSAL})
+                return {"status": "refused", "summary": trade_policy.REFUSAL,
+                        "error": trade_policy.REFUSAL, "items": []}
+
+        verified_only = False
+        for position, item in enumerate(items, 1):
+            if requires_verified_certificate(item):
+                verified_only = True
+                labels = item.setdefault("required_evidence", [])
+                if VERIFIED_CERTIFICATE not in labels:
+                    labels.append(VERIFIED_CERTIFICATE)
+            # Missing fields are editable in review. Never silently discard an invalid constraint.
+            _, _, invalid = _validate(item)
+            if "budget" in item and not item.get("currency"):
+                amount = item["budget"]
+                # Catch impossible amounts now without choosing a currency for the buyer.
+                if (len(amount) > 32 or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,4})?", amount)
+                        or int(amount.replace(".", "")) > 2**53 - 1):
+                    invalid["budget"] = "Use a decimal amount within the supported range."
+            elif item.get("budget") == "":
+                invalid["budget"] = "Use a decimal amount."
+            if invalid:
+                return {"status": "needs_input", "items": [], "invalid": invalid,
+                        "summary": f"Please check {next(iter(invalid)).replace('_', ' ')} on item {position}."}
+
+        summary = f"{len(items)} items ready for review. Each supplier’s unsent quote request needs your approval."
+        if verified_only:
+            summary += " Issuer verification is unavailable for items that require it."
+        await self.emit({"type": "buyer_batch", "items": items, "summary": summary})
+        return {"status": "ready_for_review", "items": items, "summary": summary}
 
     def _infer(self, candidates: list[dict]) -> dict:
         """Recompute consensus over all current matches, even those outside the preview."""
@@ -342,7 +431,7 @@ class Conversation:
         # The voice event also carries the entire shortlist, including rows beyond
         # the spoken preview. Keep arbitrary supplier attributes off this channel.
         public_rows = [
-            {**row, "attributes": delivery.public_attributes(row.get("attributes", {}))}
+            {**row, "attributes": marketplace.buyer_attributes(row.get("attributes", {}))}
             for row in rows
         ]
         await self.emit({"type": "search_result", "requirement": req,

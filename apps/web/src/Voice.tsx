@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import VoiceTeam, { addActivity, emptyActivity } from './VoiceTeam';
+import CertificationHelp, { type CertificationSource } from './CertificationHelp';
 import type { Session } from './api';
 import type { Offer, Proposal } from './Buyer';
 import type { Requirement } from './buyerRequest';
 import { speechDraft, type SpeechDraft } from './buyerSpeech';
-import { appendCaption, startVoice, type Caption, type ListingField, type Mode, type Phase,
+import { appendCaption, startVoice, type BasketField, type Caption, type ListingField, type Mode, type Phase,
   type Recognizer } from './voiceSession';
 import './voice.css';
 
@@ -39,6 +40,24 @@ export type SupplierDraftEvent = {
   summary: string;
 };
 
+export type CertificationHelpEvent = {
+  type: 'certification_help';
+  summary: string;
+  sources: CertificationSource[];
+};
+
+export type SupplierBatchEvent = {
+  type: 'supplier_batch';
+  rows: (Omit<SupplierDraftEvent, 'type'> & { invalid?: string[] })[];
+  summary: string;
+};
+
+export type BuyerBatchEvent = {
+  type: 'buyer_batch';
+  items: (Partial<Record<BasketField, string>> & { required_evidence?: string[] })[];
+  summary: string;
+};
+
 type SharedProps = {
   session: Session;
   onActive: (active: boolean) => void;
@@ -48,8 +67,12 @@ type Props = SharedProps & {
   unit: string;
   onApply: (draft: SpeechDraft, original: string) => void;
   onEvent: (event: ConversationEvent) => void;
+  onBuyerBatch?: (event: BuyerBatchEvent) => void;
 };
-type SupplierProps = SharedProps & { onDraft: (event: SupplierDraftEvent) => void };
+type SupplierProps = SharedProps & {
+  onDraft: (event: SupplierDraftEvent) => void;
+  onSupplierBatch?: (event: SupplierBatchEvent) => void;
+};
 
 function conversationKey(session: Session) {
   return JSON.stringify([session.uid, session.workspace_id, session.voice, session.supplier_ids]);
@@ -73,8 +96,11 @@ function toolLabel({ name, state }: Tool) {
   switch (name) {
     case 'lookup_catalogue': return running ? 'Checking the supplier catalogue…' : 'Catalogue checked';
     case 'search_offers': return running ? 'Searching supplier offers…' : 'Offer search finished';
+    case 'prepare_basket': return running ? 'Preparing product requests…' : 'Request check finished';
     case 'review_offer': return running ? 'Preparing offer review…' : 'Review check finished';
     case 'fill_listing': return running ? 'Filling in listing details…' : 'Listing check finished';
+    case 'fill_listings': return running ? 'Checking listing drafts…' : 'Draft checks finished';
+    case 'explain_certification': return running ? 'Finding certification guidance…' : 'Guidance check finished';
     default: return name.replaceAll('_', ' ') + (running ? ' in progress…' : ' finished');
   }
 }
@@ -114,6 +140,7 @@ function Conversation(props: Props | SupplierProps) {
   const [muted, setMuted] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [lines, setLines] = useState<Caption[]>([]);
+  const [help, setHelp] = useState<CertificationHelpEvent>();
   const [tool, setTool] = useState<Tool | null>(null);
   const [activity, setActivity] = useState(emptyActivity);
   const [notice, setNotice] = useState('');
@@ -151,6 +178,12 @@ function Conversation(props: Props | SupplierProps) {
     };
   }, []);
 
+  function clearTranscript() {
+    setLines([]);
+    setActivity(emptyActivity);
+    setHelp(undefined);
+  }
+
   function begin(input: Mode) {
     if (disabled || active.current) return;
     setMode(typeof input === 'function' ? 'dictation' : input);
@@ -159,9 +192,8 @@ function Conversation(props: Props | SupplierProps) {
     setNotice('');
     setMuted(false);
     setTool(null);
-    setActivity(emptyActivity);
     setDictation('');
-    setLines([]);
+    clearTranscript();
     latest.current.onActive(true);
     active.current = startVoice(session.workspace_id, input, {
       phase(value) {
@@ -175,6 +207,10 @@ function Conversation(props: Props | SupplierProps) {
       speaking: setSpeaking,
       dictation: setDictation,
       event(event) {
+        if (event.type === 'certification_help') {
+          if (supplier) setHelp(event);
+          return;
+        }
         if (event.type === 'activity') {
           setActivity(current => addActivity(current, event));
           return;
@@ -190,7 +226,12 @@ function Conversation(props: Props | SupplierProps) {
         const handlers = latest.current;
         if ('onDraft' in handlers) {
           if (event.type === 'supplier_draft') handlers.onDraft(event);
-        } else if (event.type !== 'supplier_draft') handlers.onEvent(event);
+          if (event.type === 'supplier_batch') handlers.onSupplierBatch?.(event);
+        } else if (event.type === 'buyer_batch') {
+          handlers.onBuyerBatch?.(event);
+        } else if (event.type !== 'supplier_draft' && event.type !== 'supplier_batch') {
+          handlers.onEvent(event);
+        }
       },
       done(problem) {
         active.current = null;
@@ -209,9 +250,10 @@ function Conversation(props: Props | SupplierProps) {
     else if (active.current?.send(message)) setMessage('');
   }
 
-  const heading = supplier ? 'Draft a listing' : chat ? 'Sourcing Manager' : 'Voice input';
+  const heading = supplier ? (props.onSupplierBatch ? 'Draft listings' : 'Draft a listing')
+    : chat ? 'Sourcing Manager' : 'Voice input';
   const status = {
-    idle: reviewing ? 'Review your words before applying them.' : lines.length || activity.history.length
+    idle: reviewing ? 'Review your words before applying them.' : lines.length || activity.history.length || help
       ? 'Conversation ended. Start a new one to continue.' : chat
         ? supplier ? 'What do you sell, and which city, state and country do you ship from?'
           : 'What do you need, where should it arrive and by when?'
@@ -254,11 +296,11 @@ function Conversation(props: Props | SupplierProps) {
       <VoiceTeam key={activity.history.length ? 'events' : 'standby'} activity={activity} ended={idle} supplier={supplier} />}
     {tool && (tool.state === 'started' || !activity.history.length) &&
       <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
-    {idle && (lines.length > 0 || activity.history.length > 0) &&
-      <button type="button" className="sv-clear" onClick={() => {
-        setLines([]);
-        setActivity(emptyActivity);
-      }}>{lines.length ? 'Clear transcript' : 'Clear activity'}</button>}
+    {supplier && help && <CertificationHelp help={help} />}
+    {idle && (lines.length > 0 || activity.history.length > 0 || help) &&
+      <button type="button" className="sv-clear" onClick={clearTranscript}>
+        {lines.length || help ? 'Clear transcript' : 'Clear activity'}
+      </button>}
     {(error || notice) && <div role="alert">{error || notice}</div>}
     {chat && !reviewing && (idle || mode !== 'dictation') && <div className="sv-composer">
       <textarea aria-label="Message the Manager" rows={2} maxLength={1000} value={message}
@@ -277,7 +319,11 @@ function Conversation(props: Props | SupplierProps) {
       <button type="button" onClick={send} className="sv-voice-use"
         disabled={disabled || (!ready && !idle) || !message.trim()}>Send</button>
     </div>}
-    {supplier && <small>You can edit the draft before you review and publish it.</small>}
+    {supplier && <small>{props.onSupplierBatch
+      ? 'Describe up to 12 products. Review and select which drafts to publish.'
+      : 'You can edit the draft before you review and publish it.'}</small>}
+    {!supplier && chat && props.onBuyerBatch &&
+      <small>Describe up to 12 products. Review each supplier’s unsent quote request separately.</small>}
     {idle && !reviewing && fallback && <div className="sv-voice-row">
       <button type="button" disabled={disabled} onClick={() => begin(Browser)}>Use browser dictation</button>
       <span>Your browser may send audio to its speech service.</span>

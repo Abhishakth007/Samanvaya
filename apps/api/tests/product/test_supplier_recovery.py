@@ -24,6 +24,7 @@ PRODUCT = {
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.setattr(supplier.malware, "require_clean", lambda data: None)
     monkeypatch.setenv("SAMANVAYA_LOCAL", "1")
     monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.setattr(supplier, "_now", lambda: "2030-05-03T10:00:00+00:00")

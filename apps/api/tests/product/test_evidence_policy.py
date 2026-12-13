@@ -25,6 +25,23 @@ def check(fields, *, offer=OFFER, now=NOW, **metadata):
     return checked_evidence_labels({**FILE, **metadata, "fields": fields}, offer, now)
 
 
+@pytest.mark.parametrize("metadata", [
+    {"scan_status": "pending"}, {"scan_status": "infected"}, {"scan_status": None},
+    {"purpose": "certificate", "scan_status": "clean"},
+    {"certificate_check": {"status": "reference_match"}},
+    *({"scan_status": "clean", "certificate_check": {"status": status}}
+      for status in ("mismatch", "not_certificate", "unavailable", "unknown", None)),
+])
+def test_unusable_file_cannot_supply_reviewed_labels(metadata):
+    assert check({"standard": "ISO 9001"}, **metadata) is None
+
+
+@pytest.mark.parametrize("status", ["reference_match", "unsupported"])
+def test_only_reviewed_labels_survive_a_format_check(status):
+    report = {"status": status, "fields": {"standard": "ISO 9001"}}
+    assert check({"type": "Quality"}, scan_status="clean", certificate_check=report) == {"quality"}
+
+
 def test_labels_only_come_from_whole_reviewed_claims():
     fields = {"documentType": "Invoice", "issuer": "Quality", "notes": "ISO 9001"}
     assert check(fields) == {"invoice"}

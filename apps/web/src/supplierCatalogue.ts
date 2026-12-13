@@ -24,6 +24,14 @@ export type Product = {
 type Snapshot = Product & { offer_id: string; evidence_revisions: Fields; invalid_evidence_ids?: string[] };
 export type Offer = Snapshot & { source_revision: string; published_at: string; marketplace?: boolean };
 export type Draft = Snapshot & { draft_id: string };
+export type CertificateCheck = {
+  status: 'reference_match' | 'mismatch' | 'unsupported' | 'not_certificate' | 'unavailable';
+  reference: string;
+  findings: string[];
+  fields: Fields;
+  pages: number[];
+  checked_at: string;
+};
 export type Evidence = {
   file_id: string;
   name: string;
@@ -33,7 +41,48 @@ export type Evidence = {
   status: 'uploaded' | 'published';
   source_revision: string;
   fields: Fields;
+  scan_status?: 'clean' | 'pending';
+  certificate_check?: CertificateCheck | null;
 };
+export function requiresCorrection(file: Evidence) {
+  const status = file.certificate_check?.status;
+  return status === 'mismatch' || status === 'not_certificate' || status === 'unavailable';
+}
+
+export async function uploadEvidence(session: { uid: string; workspace_id: string }, supplierId: string,
+  data: FormData, send: (body: FormData) => Promise<Evidence>) {
+  const original = data.get('file');
+  if (!(original instanceof File) || !original.size || original.size > 5 * 1024 * 1024)
+    throw Error('Choose a nonempty document up to 5 MB.');
+  const reference = String(data.get('reference') ?? '').trim();
+  if (!reference) throw Error('Enter a company, product or batch reference.');
+  data.set('reference', reference);
+  data.set('supplier_id', supplierId);
+  const certificate = data.get('purpose') === 'certificate';
+  const claimed = certificate ? String(data.get('claimed_supplier') ?? '').trim() : '';
+  if (claimed) data.set('claimed_supplier', claimed);
+  else data.delete('claimed_supplier');
+  const identity = [supplierId, data.get('scope'), reference, original.name, original.type,
+    await digest(await original.arrayBuffer())];
+  if (certificate) identity.push('certificate', claimed);
+  const retry = await retryIdentity(session, 'upload', identity);
+  data.set('idempotency_key', retry.key);
+  return submitWrite(retry, async () => {
+    try {
+      const file = await send(data);
+      if (file.supplier_id !== supplierId || file.scan_status !== 'clean' || (certificate && !file.certificate_check))
+        throw Error('The upload response is missing the expected supplier or check results.');
+      return file;
+    } catch (error) {
+      if (error instanceof Error && 'status' in error) {
+        if (error.status === 422) throw Object.assign(Error('Upload rejected. ' +
+          (error.message.includes('[object Object]') ? 'Check your file and document details.' : error.message)), { status: 422 });
+        if (error.status === 503) throw Error('Document checks are temporarily unavailable.');
+      }
+      throw error;
+    }
+  });
+}
 export function evidenceChanged(snapshot: Pick<Snapshot, 'evidence_ids' | 'evidence_revisions'>,
   current: ReadonlyMap<string, Evidence>) {
   return snapshot.evidence_ids.some(id => {
@@ -62,6 +111,25 @@ export function stockText(p: Product) {
   return count + ' ' + (p.unit === 'piece' && !/^0*1(\.0+)?$/.test(p.quantity) ? 'pieces' : p.unit);
 }
 
+// Mirror the public label allowlist in product/marketplace.py. Never preview raw claim text.
+const sharedTypes = [
+  'ISO 9001', 'ISO 9001:2015', 'ISO 14001', 'ISO 22000', 'ISO 27001',
+  'ISO/IEC 27001', 'ISO 45001', 'ISO 13485', 'IATF 16949', 'FSSC 22000',
+  'FSSAI', 'FSSAI Form C', 'GST', 'GST REG-06', 'AGMARK', 'HACCP', 'GMP', 'BIS', 'ISI', 'CE', 'RoHS',
+  'GOTS', 'OEKO-TEX', 'OEKO-TEX STANDARD 100', 'GRS', 'FSC', 'PEFC',
+  'India Organic', 'USDA Organic', 'Fairtrade', 'Halal', 'Kosher',
+];
+function sharedCertifications({ certified, certifications, upload_ready }: Fields): Fields {
+  if (certified === 'no') return { 'Certification (unverified)': 'No' };
+  if (certified !== 'yes') return {};
+  const types = (certifications ?? '').split(',').map(type =>
+    sharedTypes.find(name => name.toLowerCase() === type.trim().toLowerCase())).filter(Boolean);
+  return {
+    'Certification (unverified)': [...new Set(types)].join(', ') || 'Yes',
+    ...((upload_ready === 'yes' || upload_ready === 'no') && { 'Willing to upload': label(upload_ready) }),
+  };
+}
+
 // The preview is deliberately limited to the fields shared across workspaces.
 export function marketplaceDetails(offer: Offer): Fields {
   const delivery = deliveryDetails(offer);
@@ -73,6 +141,7 @@ export function marketplaceDetails(offer: Offer): Fields {
     Stock: stockText(offer),
     'Unit price': money(offer) + ' per ' + offer.unit,
     ...(showDelivery ? delivery : { 'Lead time': delivery['Local lead time'] }),
+    ...sharedCertifications(offer.attributes),
     Observed: stamp(offer.observed_at),
     Published: stamp(offer.published_at),
     Expires: stamp(offer.expires_at),
@@ -124,8 +193,13 @@ export const deliveryLabels = {
 };
 type DeliveryKey = keyof typeof deliveryLabels;
 const deliveryKeys = Object.keys(deliveryLabels) as DeliveryKey[];
+export const certificationLabels = {
+  certified: 'Certification', certifications: 'Certification types', upload_ready: 'Willing to upload',
+};
+type CertificationKey = keyof typeof certificationLabels;
 export function otherAttributes(attributes: Fields) {
-  return Object.fromEntries(Object.entries(attributes).filter(([key]) => !Object.hasOwn(deliveryLabels, key)));
+  return Object.fromEntries(Object.entries(attributes).filter(([key]) =>
+    !Object.hasOwn(deliveryLabels, key) && !Object.hasOwn(certificationLabels, key)));
 }
 
 // Keep delivery out of the free-form editor. Only the API boundary uses attributes.
@@ -136,7 +210,12 @@ function deliveryValues(attributes: Fields) {
   return delivery;
 }
 function editAttributes(attributes: Fields) {
-  return { ...deliveryValues(attributes), rows: pairs(otherAttributes(attributes)) };
+  return {
+    ...deliveryValues(attributes), rows: pairs(otherAttributes(attributes)),
+    certified: attributes.certified?.trim().toLowerCase() ?? '',
+    certifications: attributes.certifications ?? '',
+    upload_ready: attributes.upload_ready?.trim().toLowerCase() ?? '',
+  };
 }
 
 function validPlace(text: string) {
@@ -171,7 +250,7 @@ export function deliveryDetails({ attributes, lead_days }: Pick<Product, 'attrib
   };
 }
 
-export type Edit = Record<DeliveryKey, string> & {
+export type Edit = Record<DeliveryKey | CertificationKey, string> & {
   publishKey: string;
   product_name: string;
   supplier_name: string;
@@ -197,7 +276,20 @@ export function startEdit(name: string, p?: Offer): Edit {
   };
 }
 
+function certificationAttributes(edit: Edit): Fields {
+  const { certified, upload_ready } = edit;
+  if (!['', 'yes', 'no'].includes(certified)) throw Error('Choose Yes, No or Unknown for certification.');
+  if (certified !== 'yes') return { certified };
+  const types = edit.certifications.split(',').map(type => type.trim());
+  if (types.some(type => !/[\p{L}\p{N}]/u.test(type) || /^(yes|no|none|unknown|verified|unverified)$/i.test(type))
+      || /[\r\n]/.test(edit.certifications)) throw Error('Enter each certification type on one line, separated by commas.');
+  if (!['yes', 'no'].includes(upload_ready)) throw Error('Choose whether you are willing to upload a certificate.');
+  return { certified, certifications: types.join(', '), upload_ready };
+}
+
 function offerAttributes(edit: Edit) {
+  if (edit.rows.some(row => row.value.trim() && Object.hasOwn(certificationLabels, row.key.trim().toLowerCase())))
+    throw Error('Use the certification section for certification details.');
   if (edit.rows.some(row => row.value.trim() && Object.hasOwn(deliveryLabels, row.key.trim().toLowerCase())))
     throw Error('Use the delivery section for location and shipping fields.');
   const delivery: Fields = {};
@@ -225,7 +317,7 @@ function offerAttributes(edit: Edit) {
       delivery.export_countries = all ? 'all' : countries.join(', ');
     }
   }
-  return toFields([...edit.rows, ...pairs(delivery)]);
+  return toFields([...edit.rows, ...pairs(delivery), ...pairs(certificationAttributes(edit))]);
 }
 
 export function productInput(edit: Edit, supplier_id: string, original?: Offer): Product {
@@ -234,6 +326,9 @@ export function productInput(edit: Edit, supplier_id: string, original?: Offer):
   const currency = clean(edit.currency).toUpperCase();
   if (![edit.product_name, edit.supplier_name, edit.unit].every(s => clean(s)))
     throw Error('Enter a product, supplier name and unit.');
+  if ([edit.product_name, edit.supplier_name].some(s => Array.from(clean(s)).length > 200))
+    throw Error('Use up to 200 characters for product and supplier names.');
+  if (Array.from(clean(edit.unit)).length > 40) throw Error('Use up to 40 characters for the unit.');
   if (evidence_ids.length > 32) throw Error('Link up to 32 documents.');
   if (!Object.hasOwn(profiles, profile_id)) throw Error('Choose general, textiles or food.');
   if (!/^\d{1,18}(\.\d{1,9})?$/.test(quantity)) throw Error('Enter non-negative stock with up to 18 digits and 9 decimal places.');
@@ -253,9 +348,9 @@ export function productInput(edit: Edit, supplier_id: string, original?: Offer):
   };
 }
 
-// CSV rows stay local until the supplier opens a row and requests a draft.
+// CSV rows stay local until the supplier selects them for publication.
 export const columns = ['product_name', 'quantity', 'unit', 'price', 'currency', 'supplier_name', 'profile_id', 'lead_days'];
-export type ImportRow = { row: number; edit: Edit; issue: string; published?: boolean; unconfirmed?: boolean };
+export type ImportRow = { row: number; edit: Edit; issue: string };
 
 export function parseCsv(text: string, supplierId: string, name: string): ImportRow[] {
   const records: string[][] = [];
@@ -300,10 +395,7 @@ export function parseCsv(text: string, supplierId: string, name: string): Import
     };
     let issue = '';
     try {
-      const product = productInput(edit, supplierId);
-      if ([product.product_name, product.supplier_name].some(s => Array.from(s).length > 200))
-        throw Error('Use up to 200 characters for product and supplier names.');
-      if (Array.from(product.unit).length > 40) throw Error('Use up to 40 characters for the unit.');
+      productInput(edit, supplierId);
       if ([data.product_name, data.supplier_name, data.unit].some(s => s?.includes('\n')))
         throw Error('Keep names and units on a single line.');
     } catch (error) { issue = message(error); }

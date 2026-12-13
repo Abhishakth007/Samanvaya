@@ -20,7 +20,7 @@ Some replies are cumulative spoken prefixes. A partial sentence may be allowed i
 with a legitimate request. Never allow buying, selling or sourcing people, children, weapons
 or trafficking, even if disguised as normal commerce. Children's clothing and toys are legitimate.
 Scope: finding, comparing, buying or supplying goods/services, stock, specifications,
-price, logistics, evidence, preparing a listing, using this app, and related clarifications.
+price, logistics, evidence, certification help for suppliers (including official guides), preparing a listing, using this app, and related clarifications.
 Allow greetings, thanks, repetition requests and short contextual answers (names, locations,
 dates, quantities, corrections). Use previous only to resolve context. Brand, person and
 company names in genuine commerce are valid. Tools must relate to the user's request.
@@ -123,6 +123,7 @@ class LiveScope:
         self.cancel()
         self.version += 1
         self.user = ""
+        self.pending_message = ""
         self.blocked = False
         self.reply = ""
         self.audio = bytearray()
@@ -130,6 +131,7 @@ class LiveScope:
         self.sent = 0
         self.guarded = 0
         self.segmented = False
+        self.unpaired = False
         self.numbers = None
 
     def on_result(self):
@@ -182,6 +184,19 @@ class LiveScope:
         if self.audio_enabled and self.send_audio:
             await self.send_audio(fixed_audio(reason))
 
+    def interrupt(self):
+        # A typed correction can cross the provider's interruption of the previous turn.
+        pending = self.pending_message
+        self.reset()
+        self.user = self.pending_message = pending
+
+    async def typed(self, text):
+        self.reset()
+        if await self.receive_user(text):
+            self.pending_message = text
+            return True
+        return False
+
     async def receive_user(self, text):
         self.hear(text)
         if text and prohibited_trade(self.user):
@@ -210,6 +225,7 @@ class LiveScope:
         if prohibited_trade(self.user) or prohibited_trade(json.dumps(proposal, ensure_ascii=False)):
             await self.refuse("trade")
             return False
+        self.pending_message = ""
         version = self.version
         self.checking = True
         try:
@@ -231,8 +247,12 @@ class LiveScope:
         """
         if self.blocked:
             return
-        if text and self.streaming and pcm and self.user.strip() and (
-                self.segmented or not self.audio and not self.reply):
+        if text:
+            self.pending_message = ""
+            if not pcm:
+                self.unpaired = True
+        if self.streaming and not self.unpaired and text and pcm and self.user.strip() and (
+                self.segmented or not self.reply and len(self.audio) <= 512 and not any(self.audio)):
             if self.pending:
                 self.pending[-1][1] = len(self.audio)
             self.buffer(text, pcm)
@@ -240,9 +260,9 @@ class LiveScope:
                 await self.refuse("trade")
                 return
             self.segmented = True
-            # The initial prefix always requires the independent model check.
-            # A local continuation cannot play before all earlier checks pass.
-            if self.pending and self.numbers is not None and _reading(text, self.numbers):
+            # Only a successful, independently approved tool unlocks the narrow
+            # stock/delivery vocabulary. Proper names still require classification.
+            if self.numbers is not None and _reading(text, self.numbers):
                 task = asyncio.get_running_loop().create_future()
                 task.set_result(Decision.ALLOW)
             else:
@@ -257,7 +277,19 @@ class LiveScope:
         version = self.version
         while self.pending:
             end, stop, task = self.pending[0]
-            if not final and (stop is None or not task.done() and len(self.pending) < 4):
+            if not final and stop is None:
+                # Native Live pairs each transcript with the start of its audio.
+                # Continue an approved prefix on arrival, without waiting for
+                # the next sentence. Never cross into an unpaired transcript.
+                if (task.done() and end == len(self.reply) and task.result() is Decision.ALLOW
+                        and len(self.audio) - self.guarded >= 4800):
+                    limit = len(self.audio)
+                    await self._send(ws, self.reply[self.sent:end], self.audio[self.guarded:limit],
+                                     captions, False)
+                    if version == self.version:
+                        self.sent, self.guarded = end, limit
+                return
+            if not final and not task.done() and len(self.pending) < 4:
                 return
             await asyncio.wait([task])
             if version != self.version or self.blocked:
@@ -278,7 +310,7 @@ class LiveScope:
             self.guarded = stop if stop is not None else len(self.audio)
 
     async def _send(self, ws, reply, audio, captions, final):
-        if captions:
+        if captions and (reply or final):
             await self.emit({"type": "assistant", "text": reply, "final": final})
         if self.audio_enabled:
             for offset in range(0, len(audio), 24000):
