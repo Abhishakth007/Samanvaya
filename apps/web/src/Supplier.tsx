@@ -3,7 +3,8 @@ import { api, download, type Session } from './api';
 import BotMotion, { useReducedMotion } from './BotMotion';
 import { SupplierVoice, type SupplierBatchEvent, type SupplierDraftEvent } from './Voice';
 import SupplierBatch from './SupplierBatch';
-import { appendRows, batchKey, publishSelected, restoreBatch, reviewRow, saveBatch, voiceRows, type BatchRow } from './supplierBatchRows';
+import { appendRows, batchKey, inventoryRows, publishSelected, restoreBatch, reviewRow, saveBatch, voiceRows,
+  type BatchRow, type InventoryRead } from './supplierBatchRows';
 import CertificationHelp from './CertificationHelp';
 import { applyListing, certificationQuestion, deliveryQuestion, listingGaps, listingLabels, manualChanges, type Listing, type ListingField } from './supplierListing';
 import {
@@ -1009,7 +1010,19 @@ function Catalogue({ session, supplierId, select }: {
           load={file => run('Reading CSV…', async () => {
             if (file.size > 2 * 1024 * 1024) throw Error('Choose a CSV up to 2 MB.');
             addRows(parseCsv(await file.text(), supplierId, name));
-          })} />];
+          })}
+          inventory={session.inventory_supplier === supplierId ? () => run('Reading inventory…', async () => {
+            const read = await api<InventoryRead>(session, '/inventory?supplier_id=' + encodeURIComponent(supplierId));
+            const found = inventoryRows(read, supplierId, name, rows, offers);
+            addRows(found.rows);
+            const { source } = read;
+            setSummary([
+              found.rows.length + ' read from ' + source.name + ' at ' + stamp(source.read_at),
+              found.existing + ' already in your list or catalogue',
+              ...(source.skipped ? [source.skipped + ' skipped as unreadable'] : []),
+              ...(source.total > read.items.length + source.skipped ? ['first ' + read.items.length + ' of ' + source.total + ' shown'] : []),
+            ].join(' · ') + '. Add a price to each row. ' + source.stock_basis);
+          }) : undefined} />];
       case 'upload':
         return [product || current.replacement ? 'Upload certificate' : 'Upload evidence', <UploadForm submit={upload} replacement={current.replacement}
           product={product?.value} supplierName={product?.value.supplier_name ?? name} back={close} />];

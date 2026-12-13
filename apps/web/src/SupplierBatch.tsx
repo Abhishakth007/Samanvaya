@@ -69,10 +69,12 @@ type Props = {
   rows: BatchRow[]; files: Evidence[]; supplierId: string; saved: boolean; summary: string;
   change: (rows: BatchRow[]) => void; edit: (row?: BatchRow) => void; load: (file: File) => void;
   publish: () => void; close: () => void;
+  // Present only when this supplier has a configured inventory connection.
+  inventory?: () => void;
 };
 
 export default function SupplierBatch({ rows, files, supplierId, saved, summary, change, edit, load, publish, close,
-  name, voice, add }: Props) {
+  name, voice, add, inventory }: Props) {
   const [remove, setRemove] = useState('');
   const [quick, showQuick] = useState<boolean>();
   const expanded = quick ?? !rows.length;
@@ -90,6 +92,8 @@ export default function SupplierBatch({ rows, files, supplierId, saved, summary,
       <div className="sp-batch-tools">
         <button type="button" aria-expanded={expanded} onClick={() => showQuick(!expanded)}>{expanded ? 'Hide entry form' : 'Add rows'}</button>
         <button type="button" onClick={() => edit()}>{voice ? 'Voice, text or full form' : 'Full product form'}</button>
+        {inventory && <button type="button" onClick={inventory}
+          title="Reads stock from your connected inventory system. Nothing is saved until you publish.">Import from inventory</button>}
         <details>
           <summary>Import CSV</summary>
           <a className="sp-link" download="catalogue-template.csv"
