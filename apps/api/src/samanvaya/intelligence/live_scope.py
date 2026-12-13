@@ -44,12 +44,14 @@ class Decision(Enum):
 # Fixed vocabulary for partial readings of a checked listing. Supplier strings
 # and user text must never be promoted to policy, even after a successful call.
 _WORDS = frozenset("""
-    a an the this that it its is are for of on to from at with by and per in
+    a an the this that it its is are for of on to from at with by and per in be
     you your we do does would can could should or what which where when how many much need
     quantity amount price costs cost priced each rate unit units kg kilogram kilograms currency
     grams gram bags pieces pack packs boxes tons tonnes metres meters per rupees
     rupee inr dollars usd business company stock listed listing available supplier
-    shipping ship ships deliver delivered delivery lead time days day takes take goods
+    shipping ship ships deliver delivered delivering delivery lead time days day takes take goods
+    supply supplies offer offers lists carry carries availability pickup looking get them
+    check timeline currently estimate estimated shipping including asking selling
     city state province region country origin dispatch location destination local
     interstate international countries states other also charge usually within
     marketplace has have total base plus taxes freight confirm any like required recorded
@@ -57,6 +59,7 @@ _WORDS = frozenset("""
 
 
 def _reading(text: str, numbers: set[str]) -> bool:
+    text = re.sub(r"(?i)\bwhat['’]s\b", "what is", text)
     if not text.isascii() or len(text) > 80 or not re.fullmatch(r"[\w ,.?!'-]+", text):
         return False
     words = re.findall(r"\d+(?:\.\d+)?|[a-z]+", text.lower())
@@ -108,6 +111,7 @@ class LiveScope:
         self.checking = False
         self.version = 0
         self.recovery = None
+        self.read_ahead = None
         self.pending = []
         self.reset()
 
@@ -117,6 +121,9 @@ class LiveScope:
 
     def cancel(self):
         self.cancel_recovery()
+        if self.read_ahead:
+            self.read_ahead.cancel()
+            self.read_ahead = None
         for _, _, task in self.pending:
             task.cancel()
         self.pending.clear()
@@ -166,6 +173,40 @@ class LiveScope:
 
         self.recovery = asyncio.create_task(checked())
 
+    def _prepare_reading(self, rows):
+        """Screen short, exact catalogue names while Live composes its response."""
+        if self.pending:
+            return
+        if self.read_ahead:
+            self.read_ahead.cancel()
+            self.read_ahead = None
+        if not self.streaming or self.side != "buyer":
+            return
+        phrases = []
+        for row in rows[:3]:
+            seller, product = row.get("supplier_name"), row.get("product_name")
+            if not row.get("source_revision") or not all(
+                isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9]+(?: [a-zA-Z0-9]+){0,4}", name)
+                and len(name) <= 48 and not prohibited_trade(name) for name in (seller, product)
+            ):
+                continue
+            phrases.append((seller, product))
+        if not phrases:
+            return
+        # No inferred synonyms, arbitrary attributes, or reusable per-word whitelist.
+        literal = sorted({re.escape(name) for pair in phrases for name in pair}, key=len, reverse=True)
+        self.names = re.compile(r"\b(?:" + "|".join(literal) + r")\b", re.I | re.ASCII)
+        reading = " ".join(f"{seller} lists {product}." for seller, product in phrases)
+        self.read_ahead = asyncio.create_task(self._check({"reply": reading}))
+
+    def _match_reading(self):
+        if not self.read_ahead or len(self.reply) > 220:
+            return False
+        # A native text boundary can fall halfway through a product name.
+        # Check the whole prefix. Only complete screened names are substituted.
+        rest, count = self.names.subn(" supplier ", self.reply)
+        return count > 0 and _reading(rest, self.numbers)
+
     def on_result(self):
         version, user = self.version, self.user
 
@@ -179,11 +220,12 @@ class LiveScope:
             numbers = set()
             for row in rows:
                 for field in ("quantity", "unit_price", "price", "lead_days", "base_total",
-                              "interstate_days", "international_days"):
+                              "interstate_days", "international_days", "delivery_days"):
                     value = str(row.get(field, ""))
                     if re.fullmatch(r"\d{1,18}(?:\.\d{1,9})?", value):
                         numbers.update((value, value.removesuffix(".00")))
             self.numbers = numbers
+            self._prepare_reading(rows)
         return received
 
     def hear(self, text):
@@ -229,8 +271,20 @@ class LiveScope:
             return True
         return False
 
-    async def receive_user(self, text):
-        self.hear(text)
+    async def receive_user(self, text, *, transcribed=False):
+        if transcribed and self.streaming and text and self.pending and not self.blocked:
+            # Transcription may finish after the first audio packet. Only an
+            # interruption event can start a replacement spoken turn here.
+            # Preserve pending PCM and re-screen it against the expanded input.
+            self.cancel()
+            self.user += text
+            if len(self.user) > 3000:
+                raise WebSocketException(4429)
+            self.numbers = None
+            self.segmented = False
+            self.unpaired = True
+        else:
+            self.hear(text)
         if text and prohibited_trade(self.user):
             await self.refuse("trade")
         return not self.blocked
@@ -297,6 +351,10 @@ class LiveScope:
             if self.numbers is not None and _reading(text, self.numbers):
                 task = asyncio.get_running_loop().create_future()
                 task.set_result(Decision.ALLOW)
+            elif self._match_reading():
+                # Never trust the supplier string itself. A denied, timed out or
+                # missing verdict cannot release the matching spoken prefix.
+                task = asyncio.shield(self.read_ahead)
             else:
                 task = asyncio.create_task(self._check({"reply": self.reply}))
             self.pending.append([len(self.reply), None, task])
@@ -348,7 +406,18 @@ class LiveScope:
             for offset in range(0, len(audio), 24000):
                 await ws.send_bytes(bytes(audio[offset:offset + 24000]))
 
-    async def release(self, ws, captions):
+    async def deliver_recovery(self, tools, *, final=False):
+        recovery = self.recovery
+        if recovery is None or tools is None or self.blocked:
+            return
+        if final and not recovery.done():
+            await asyncio.wait([recovery], timeout=1.25)
+        if recovery is self.recovery and recovery.done() and not recovery.cancelled():
+            self.saw_tool = True
+            self.recovery = None
+            await tools.recover(recovery.result())
+
+    async def release(self, ws, captions, tools=None):
         if not (self.reply or self.audio) or self.blocked:
             return
         version = self.version
@@ -361,7 +430,9 @@ class LiveScope:
         else:
             proposal = {"reply": self.reply} if self.reply.strip() else {}
             if await self.permits(proposal):
-                await self._send(ws, self.reply, self.audio, captions, True)
+                await self._send(ws, self.reply[self.sent:], self.audio[self.guarded:], captions, True)
+        if version == self.version and not self.blocked:
+            await self.deliver_recovery(tools, final=True)
         if version == self.version:
             if not self.blocked:
                 self.previous = self.reply[-500:]

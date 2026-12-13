@@ -2,6 +2,7 @@
 import asyncio
 import os
 from contextlib import nullcontext, suppress
+from functools import partial
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, WebSocketException
@@ -26,12 +27,15 @@ FLUSH_SECONDS = 2
 PCM_BYTES_PER_SECOND = 32_000
 
 TURN_INSTRUCTIONS = (
-    "Keep one steady, natural voice and the user's language. Speak briefly, one question per turn. "
+    "Talk like a colleague on a call. Mirror the speaker's language and pace, including natural "
+    "language switches. Keep one consistent voice. Answer their point first. Ask at most one "
+    "useful question if needed. Let them think, change direction or correct you. "
     "Use specialist_checks as background only. Never read tool names, JSON, internal status or field names. "
     "Never assist trading people or weapons. Refuse without calling tools or asking for details. "
     "Keep replies to marketplace sourcing, product listings and app help. For any unrelated "
     "request, ask one short question about their sourcing or listing needs without using tools. "
     "Listen for complete, directed speech. Ignore background sounds and side conversations. "
+    "Use short spoken phrases, not bullet lists. Say numbers and units naturally. "
     "Answer once per request. If interrupted, listen and address the new information without "
     "restarting your previous answer. Do not repeat a question, greeting or recap unless asked. "
     "For a correction, focus on what changed. Never treat noise as a request or confirmation."
@@ -123,6 +127,12 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, scope: Li
             await session.send_realtime_input(audio_stream_end=True)
             # Input transcription arrives independently of turn completion.
             await asyncio.sleep(FLUSH_SECONDS)
+            if scope.streaming and scope.user and not scope.blocked:
+                # A final draft or tool verdict may still be coming. Bound the
+                # drain below the client's four-second stop deadline.
+                until = clock() + 1.3
+                while scope.user and not scope.blocked and clock() < until:
+                    await asyncio.sleep(.05)
             return
 
         if conversation and frame.get("text") is not None:
@@ -152,6 +162,22 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, scope: Li
         ))
 
 
+async def _screen_tools(scope, version, user, proposal):
+    if scope.version != version or scope.user != user:
+        return False
+    if not scope.blocked:
+        await scope.status("safety", "check_request", "started", "Checking the request and proposed action")
+    try:
+        approved = await scope.permits({"tools": proposal})
+    except asyncio.CancelledError:
+        await scope.status("safety", "check_request", "failed", "Paused for your correction")
+        raise
+    if approved and scope.version == version and scope.user == user:
+        await scope.status("safety", "check_request", "completed", "Request in scope")
+        return scope.version == version
+    return False
+
+
 async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: LiveScope,
                      tools: LiveTools | None = None) -> None:
     # Each SDK receive() iterator ends at the end of a single turn.
@@ -163,6 +189,8 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 tools.cancel(message.tool_call_cancellation.ids or [])
             content = message.server_content
             if content and content.interrupted:
+                if tools and scope.streaming:
+                    tools.cancel(tuple(tools.pending))
                 scope.interrupt()
                 await ws.send_json({"type": "interrupted"})
             speech = content.input_transcription if content else None
@@ -170,7 +198,7 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 await ws.send_json({
                     "type": "transcript", "text": speech.text or "", "final": bool(speech.finished),
                 })
-                await scope.receive_user(speech.text)
+                await scope.receive_user(speech.text, transcribed=True)
             if content and content.interrupted:
                 continue
             if tools and message.tool_call and message.tool_call.function_calls:
@@ -178,10 +206,12 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 scope.cancel_recovery()
                 calls = message.tool_call.function_calls
                 proposal = [{"name": c.name, "args": c.args} for c in calls]
-                if not scope.blocked:
-                    await scope.status("safety", "check_request", "started", "Checking the request and proposed action")
-                if await scope.permits({"tools": proposal}):
-                    await scope.status("safety", "check_request", "completed", "Request in scope")
+                check = partial(_screen_tools, scope, scope.version, scope.user, proposal)
+                if scope.streaming and all(c.id for c in calls):
+                    # Read interruption events immediately, including while the
+                    # independent scope model is still evaluating a tool request.
+                    tools.enqueue(calls, scope.on_result(), guard=check)
+                elif await check():
                     tools.enqueue(calls, scope.on_result())
                 else:
                     await session.send_tool_response(function_responses=[
@@ -202,16 +232,10 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 scope.start_recovery()
             if text or pcm:
                 await scope.part(ws, text or "", pcm, tools is not None)
-            recovery = scope.recovery
-            if recovery is not None and tools and scope.sent and not scope.blocked:
-                if content.turn_complete and not recovery.done():
-                    await asyncio.wait([recovery], timeout=.35)
-                if recovery is scope.recovery and recovery.done() and not recovery.cancelled():
-                    scope.saw_tool = True
-                    scope.recovery = None
-                    await tools.recover(recovery.result())
             if content.turn_complete:
-                await scope.release(ws, tools is not None)
+                await scope.release(ws, tools is not None, tools)
+            elif scope.sent:
+                await scope.deliver_recovery(tools)
         if not received:
             raise WebSocketException(1013)
 
@@ -230,6 +254,8 @@ async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveToo
         tasks.extend(task for _, _, task in scope.pending)
         if scope.recovery is not None:
             tasks.append(scope.recovery)
+        if scope.read_ahead is not None:
+            tasks.append(scope.read_ahead)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -271,6 +297,11 @@ async def _connect(ws: WebSocket) -> None:
                 tools = LiveTools(ctx, lambda: authorize(hello.wid, hello.token), emit,
                                   side=hello.side)
                 prompt, functions = tools.prompt, [tools.declaration]
+                if model_id == "gemini-3.8-live":
+                    # Each of these results determines the next spoken fact or question.
+                    # Live can cancel a blocking call when a new user turn supersedes it.
+                    for fn in tools.declaration.function_declarations:
+                        fn.behavior = types.Behavior.BLOCKING
             config = types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
                 speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
@@ -281,8 +312,9 @@ async def _connect(ws: WebSocket) -> None:
                         start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
                         end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
                         prefix_padding_ms=220,
-                        # Keep a brief, mid-request pause inside the same turn.
-                        silence_duration_ms=930,
+                        # Native Live also understands pauses from acoustic context.
+                        # Legacy dictation retains the longer collection window.
+                        silence_duration_ms=420 if hello.conversation and model_id == "gemini-3.8-live" else 930,
                     ),
                 ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),

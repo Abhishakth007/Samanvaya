@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import VoiceTeam, { addActivity, emptyActivity } from './VoiceTeam';
 import CertificationHelp, { type CertificationSource } from './CertificationHelp';
 import type { Session } from './api';
@@ -105,6 +105,34 @@ function toolLabel({ name, state }: Tool) {
   }
 }
 
+const liveStates = {
+  listening: { label: 'Listening', icon: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3' },
+  speaking: { label: 'Manager speaking', icon: 'M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12' },
+  checking: { label: 'Checking details', icon: 'M17 17l4 4M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0M8 11l2 2 4-4' },
+  muted: { label: 'Mic muted', icon: 'M3 3l18 18M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6-1M5 11v1a7 7 0 0 0 12 5M19 11v1M12 19v3' },
+  text: { label: 'Text chat', icon: 'M3 4h18v13H9l-6 4zM7 9h10M7 13h6' },
+};
+
+// Playback and checks can overlap. Keep the microphone state visible during both.
+export function LiveStatus({ mode, muted, speaking, checking }: {
+  mode: 'voice' | 'text'; muted: boolean; speaking: boolean; checking: boolean;
+}) {
+  const text = mode === 'text';
+  const state = !text && speaking ? 'speaking' : checking ? 'checking'
+    : text ? 'text' : muted ? 'muted' : 'listening';
+  const { label, icon } = liveStates[state];
+  return <div className="sv-live" data-state={state}>
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={icon} />
+    </svg>
+    <strong>{label}</strong>
+    {state !== 'muted' && <span data-mic={text || muted ? 'off' : 'on'}>
+      {text ? 'Mic off' : muted ? 'Mic muted' : 'Mic on'}
+    </span>}
+  </div>;
+}
+
 function Transcript({ lines }: { lines: Caption[] }) {
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -133,6 +161,7 @@ function Transcript({ lines }: { lines: Caption[] }) {
 function Conversation(props: Props | SupplierProps) {
   const { session, disabled } = props;
   const supplier = 'onDraft' in props;
+  const hintId = useId();
   const active = useRef<ReturnType<typeof startVoice> | null>(null);
   const latest = useRef(props);
   const [phase, setPhase] = useState<Phase>('idle');
@@ -156,6 +185,13 @@ function Conversation(props: Props | SupplierProps) {
   const ready = phase === 'listening';
   const reviewing = idle && !!dictation.trim();
   const fallback = !supplier && Browser && (!live || !!error);
+  const composer = chat && !reviewing && (idle || mode !== 'dictation');
+  const checking = tool?.state === 'started' || activity.pending.length > 0;
+  const hint = idle && live ? 'Speak or type. You can switch languages anytime.'
+    : idle || (ready && mode === 'text') ? 'Type in your preferred language.'
+    : !ready ? ''
+    : muted ? 'Send a message to interrupt, or unmute to speak.'
+    : 'Speak or send a message to interrupt. Switch languages anytime.';
 
   // Desk changes handlers as runs progress. Keep the same socket across those renders.
   useLayoutEffect(() => {
@@ -259,8 +295,7 @@ function Conversation(props: Props | SupplierProps) {
           : 'What do you need, where should it arrive and by when?'
         : fallback ? 'Dictate details for the manual request.' : 'Voice unavailable. Use the form.',
     starting: mode === 'text' ? 'Connecting to the Manager…' : 'Connecting to your microphone…',
-    listening: mode === 'text' ? 'Text chat · Mic off' : mode === 'dictation' ? 'Listening… Stop to review.'
-      : (muted ? 'Mic muted' : 'Listening') + (speaking ? ' · Manager speaking' : ''),
+    listening: 'Listening… Stop to review.',
     finishing: mode === 'text' ? 'Ending chat…' : 'Microphone off. Finishing transcript…',
   };
 
@@ -271,6 +306,7 @@ function Conversation(props: Props | SupplierProps) {
         {supplier && <span className="sv-workspace">Workspace · {session.workspace_name || session.workspace_id}</span>}
       </div>
       {idle && !reviewing && live && <button type="button" className="sv-voice-use" disabled={disabled}
+        aria-describedby={hintId}
         onClick={() => begin('voice')}>
         <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -287,23 +323,19 @@ function Conversation(props: Props | SupplierProps) {
           onClick={() => active.current?.stop()}>{phase === 'starting' ? 'Cancel' : 'Stop'}</button>
       </div>}
     </div>
-    <div role="status" className="sv-status">
-      {ready && mode !== 'text' && !muted && <span className="sv-listening" aria-hidden="true" />}
-      {status[phase]}
+    <div className="sv-turn">
+      <div role="status" aria-atomic="true" className="sv-status">
+        {ready && mode !== 'dictation'
+          ? <LiveStatus mode={mode} muted={muted} speaking={speaking} checking={checking} />
+          : status[phase]}
+      </div>
+      {composer && hint && <div className="sv-hint" id={hintId}>{hint}</div>}
     </div>
     {lines.length > 0 && <Transcript lines={lines} />}
-    {chat && !reviewing && (idle || mode !== 'dictation') &&
-      <VoiceTeam key={activity.history.length ? 'events' : 'standby'} activity={activity} ended={idle} supplier={supplier} />}
-    {tool && (tool.state === 'started' || !activity.history.length) &&
-      <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
-    {supplier && help && <CertificationHelp help={help} />}
-    {idle && (lines.length > 0 || activity.history.length > 0 || help) &&
-      <button type="button" className="sv-clear" onClick={clearTranscript}>
-        {lines.length || help ? 'Clear transcript' : 'Clear activity'}
-      </button>}
     {(error || notice) && <div role="alert">{error || notice}</div>}
-    {chat && !reviewing && (idle || mode !== 'dictation') && <div className="sv-composer">
+    {composer && <div className="sv-composer">
       <textarea aria-label="Message the Manager" rows={2} maxLength={1000} value={message}
+        aria-describedby={hint ? hintId : undefined} dir="auto" enterKeyHint="send"
         placeholder={!idle ? 'Type a follow-up or correction…' : supplier
           ? 'Delivery days locally, across states or abroad…'
           : 'Quantity, destination and delivery date…'}
@@ -319,6 +351,15 @@ function Conversation(props: Props | SupplierProps) {
       <button type="button" onClick={send} className="sv-voice-use"
         disabled={disabled || (!ready && !idle) || !message.trim()}>Send</button>
     </div>}
+    {tool && (tool.state === 'started' || !activity.history.length) &&
+      <div className="sv-tool" role="status" data-state={tool.state}>{toolLabel(tool)}</div>}
+    {composer &&
+      <VoiceTeam key={activity.history.length ? 'events' : 'standby'} activity={activity} ended={idle} supplier={supplier} />}
+    {supplier && help && <CertificationHelp help={help} />}
+    {idle && (lines.length > 0 || activity.history.length > 0 || help) &&
+      <button type="button" className="sv-clear" onClick={clearTranscript}>
+        {lines.length || help ? 'Clear transcript' : 'Clear activity'}
+      </button>}
     {supplier && <small>{props.onSupplierBatch
       ? 'Describe up to 12 products. Review and select which drafts to publish.'
       : 'You can edit the draft before you review and publish it.'}</small>}

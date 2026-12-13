@@ -78,7 +78,8 @@ function setup() {
     currentTime: 1, close: vi.fn(async () => {}), resume: vi.fn(),
     audioWorklet: {addModule: vi.fn()}, createMediaStreamSource: () => ({connect: () => mic}),
     createBuffer: () => ({duration: .2, getChannelData: () => new Float32Array(2)}),
-    createBufferSource: () => ({start, stop, connect: vi.fn(), disconnect: vi.fn()}),
+    createBufferSource: vi.fn(() => ({start, stop, connect: vi.fn(), disconnect: vi.fn(),
+      onended: null as null | (() => void)})),
   };
   vi.stubGlobal('window', globalThis);
   vi.stubGlobal('location', {protocol: 'https:', host: 'test.local'});
@@ -198,8 +199,14 @@ describe('Live conversation', () => {
     expect(callbacks.done).not.toHaveBeenCalled();
     expect(socket.send).toHaveBeenCalledOnce();
     session.stop();
+    const corrected = {...listings, summary: 'Updated two drafts'};
+    socket.receive(basket);
+    socket.receive({...listings, rows: [listings.rows[0]]});
+    socket.receive(corrected);
+    expect(callbacks.event.mock.calls.map(([event]) => event)).toEqual([...expected, corrected]);
+    session.cancel();
     socket.receive(listings);
-    expect(callbacks.event).toHaveBeenCalledTimes(expected.length);
+    expect(callbacks.event).toHaveBeenCalledTimes(expected.length + 1);
   });
 
   it('relays a buyer basket and actual tool updates without searching or opening a review', async () => {
@@ -217,8 +224,33 @@ describe('Live conversation', () => {
     expect(track.stop).not.toHaveBeenCalled();
     expect(socket.send).toHaveBeenCalledOnce();
     session.stop();
+    socket.receive(listings);
+    socket.receive({...basket, items: [{approve: 'yes'}, {}]});
     socket.receive(basket);
-    expect(callbacks.event).toHaveBeenCalledTimes(expected.length);
+    expect(callbacks.event.mock.calls.map(([event]) => event)).toEqual([...expected, basket]);
+    socket.onclose({code: 1000});
+    socket.receive(full);
+    expect(callbacks.event).toHaveBeenCalledTimes(expected.length + 1);
+  });
+
+  it('ignores a finishing conversation after disposal on a workspace switch', async () => {
+    const old = setup();
+    const session = await old.connect('voice', 'supplier');
+    session.stop();
+    session.dispose();
+    const current = setup();
+    const next = startVoice('other-workspace', 'text', current.callbacks, 'supplier');
+    await vi.advanceTimersByTimeAsync(0);
+    current.socket.onopen();
+    current.socket.receive({type: 'ready', seconds: 240});
+    old.socket.receive(listings);
+    old.socket.onclose({code: 1000});
+    expect(old.callbacks.event).not.toHaveBeenCalled();
+    expect(old.callbacks.done).not.toHaveBeenCalled();
+    expect(current.callbacks.event).not.toHaveBeenCalled();
+    current.socket.receive(listings);
+    expect(current.callbacks.event).toHaveBeenCalledExactlyOnceWith(listings);
+    next.cancel();
   });
 
   it('rejects malformed supplier batches in full without losing the next valid snapshot', async () => {
@@ -351,7 +383,41 @@ describe('Live conversation', () => {
     session.cancel();
   });
 
-  it('queues audio continuously, cuts it on interruption and drains captions only on stop', async () => {
+  it('sends the last two gated frames exactly once before Stop and ignores later mic frames', async () => {
+    const {connect, socket, port, track, callbacks} = setup();
+    const session = await connect();
+    const frames = [1700, 1300, 80].map(peak =>
+      Int16Array.from({length: 640}, (_, i) => peak * Math.sin(i / 8)).buffer);
+    for (const data of frames) port.onmessage({data});
+    expect(socket.send.mock.calls.at(-1)![0]).toBe(frames[0]);
+    socket.send.mockClear();
+    session.stop();
+    session.stop();
+    port.onmessage({data: frames[0]});
+    expect(socket.send.mock.calls).toEqual([[frames[1]], [frames[2]], ['stop']]);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(callbacks.phase).toHaveBeenLastCalledWith('finishing');
+    socket.receive(basket);
+    expect(callbacks.event).toHaveBeenCalledExactlyOnceWith(basket);
+    expect(callbacks.done).not.toHaveBeenCalled();
+  });
+
+  it.each(['noise', 'mute', 'cancel', 'dispose'])('does not flush buffered sound on %s', async action => {
+    const {connect, socket, port} = setup();
+    const session = await connect();
+    const peak = action === 'noise' ? 80 : 1800;
+    const data = Int16Array.from({length: 640}, (_, i) => peak * Math.sin(i / 8)).buffer;
+    port.onmessage({data});
+    port.onmessage({data});
+    socket.send.mockClear();
+    if (action === 'mute') session.mute(true);
+    if (action === 'cancel') session.cancel();
+    if (action === 'dispose') session.dispose();
+    session.stop();
+    expect(socket.send.mock.calls).toEqual(action === 'noise' || action === 'mute' ? [['stop']] : []);
+  });
+
+  it('queues audio continuously, cuts it on interruption and blocks late audio and reviews on stop', async () => {
     const {connect, socket, track, start, stop, callbacks, port} = setup();
     const session = await connect();
     socket.receive(new ArrayBuffer(4));
@@ -374,6 +440,121 @@ describe('Live conversation', () => {
     expect(callbacks.caption).toHaveBeenLastCalledWith({type: 'transcript', text: 'Rice', final: true});
     socket.onclose({code: 1000});
     expect(callbacks.done).toHaveBeenCalledExactlyOnceWith('');
+  });
+
+  it('buffers once, plays adjacent chunks seamlessly and recovers from a short underrun', async () => {
+    const {connect, socket, audio, start, callbacks} = setup();
+    const session = await connect();
+    const chunk = new ArrayBuffer(4);
+    socket.receive(chunk);
+    audio.currentTime = 1.24;
+    socket.receive(chunk);
+    expect(start.mock.calls[0][0]).toBeCloseTo(1.08);
+    expect(start.mock.calls[1][0]).toBeCloseTo(1.28);
+    const [first, second] = audio.createBufferSource.mock.results.map(result => result.value);
+    first.onended!();
+    expect(first.disconnect).toHaveBeenCalledOnce();
+    expect(callbacks.speaking).toHaveBeenCalledExactlyOnceWith(true);
+    audio.currentTime = 1.5;
+    second.onended!();
+    expect(callbacks.speaking).toHaveBeenLastCalledWith(false);
+    socket.receive(chunk);
+    expect(start.mock.calls[2][0]).toBeCloseTo(1.54);
+    session.cancel();
+  });
+
+  it('cuts scheduled audio on sustained speech, keeps sending PCM and discards late reply chunks', async () => {
+    const {connect, socket, audio, start, stop, callbacks, port} = setup();
+    const session = await connect();
+    const chunk = new ArrayBuffer(4);
+    socket.receive(chunk);
+    socket.receive(chunk);
+    audio.currentTime = 1.1;
+    const micFrame = (peak: number) => {
+      audio.currentTime += .04;
+      port.onmessage({data: Int16Array.from({length: 640}, (_, i) => peak * Math.sin(i / 8)).buffer});
+    };
+    micFrame(120);
+    micFrame(1500);
+    expect(stop).not.toHaveBeenCalled();
+    micFrame(1500);
+    expect(stop).toHaveBeenCalledTimes(2);
+    for (const {value} of audio.createBufferSource.mock.results) {
+      expect(value.disconnect).toHaveBeenCalledOnce();
+      expect(value.onended).toBeNull();
+    }
+    expect(callbacks.speaking.mock.calls).toEqual([[true], [false]]);
+    micFrame(1500);
+    expect(new Int16Array(socket.send.mock.calls.at(-1)![0]).some(Boolean)).toBe(true);
+    socket.receive(chunk);
+    expect(start).toHaveBeenCalledTimes(2);
+    socket.receive({type: 'interrupted'});
+    expect(stop).toHaveBeenCalledTimes(2);
+    socket.receive(chunk);
+    expect(start.mock.calls[2][0]).toBeCloseTo(audio.currentTime + .08);
+    expect(callbacks.done).not.toHaveBeenCalled();
+    session.cancel();
+  });
+
+  it('never interrupts on muted frames and resumes after local overlap even without a server acknowledgement', async () => {
+    const {connect, socket, audio, start, stop, port} = setup();
+    const session = await connect('voice', 'supplier');
+    const chunk = new ArrayBuffer(4);
+    socket.receive(chunk);
+    const data = Int16Array.from({length: 640}, (_, i) => 1600 * Math.sin(i / 8)).buffer;
+    port.onmessage({data});
+    session.mute(true);
+    for (let i = 0; i < 4; i++) {
+      port.onmessage({data});
+      expect(socket.send).toHaveBeenLastCalledWith(new ArrayBuffer(1280));
+    }
+    session.mute(false);
+    port.onmessage({data});
+    expect(stop).not.toHaveBeenCalled();
+    port.onmessage({data});
+    expect(stop).toHaveBeenCalledOnce();
+    audio.currentTime += .3;
+    socket.receive(chunk);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(session.send('Change the quantity')).toBe(true);
+    expect(stop).toHaveBeenCalledTimes(2);
+    session.cancel();
+  });
+
+  it('plays a server safety redirect even during the late audio suppression window', async () => {
+    const {connect, socket, start, stop, port, callbacks} = setup();
+    const session = await connect();
+    socket.receive(new ArrayBuffer(4));
+    const data = Int16Array.from({length: 640}, (_, i) => 1800 * Math.sin(i / 8)).buffer;
+    port.onmessage({data});
+    port.onmessage({data});
+    expect(stop).toHaveBeenCalledOnce();
+    const redirect = {type: 'assistant', text: 'Please try again.', redirect: true, final: true};
+    socket.receive(redirect);
+    expect(callbacks.caption).toHaveBeenLastCalledWith(redirect);
+    expect(start).toHaveBeenCalledOnce();
+    socket.receive(new ArrayBuffer(4));
+    expect(start).toHaveBeenCalledTimes(2);
+    session.cancel();
+  });
+
+  it('recovers the next turn after a false detection even if the loud sound persists', async () => {
+    const {connect, socket, audio, port, start, stop} = setup();
+    const session = await connect();
+    const data = Int16Array.from({length: 640}, (_, i) => 1800 * Math.sin(i / 8)).buffer;
+    socket.receive(new ArrayBuffer(4));
+    for (let i = 0; i < 12; i++) {
+      audio.currentTime += .04;
+      port.onmessage({data});
+    }
+    expect(stop).toHaveBeenCalledOnce();
+    socket.receive({type: 'assistant', text: 'Which product?', final: true});
+    socket.receive(new ArrayBuffer(4));
+    expect(start).toHaveBeenCalledTimes(2);
+    port.onmessage({data});
+    port.onmessage({data});
+    expect(stop).toHaveBeenCalledOnce();
+    session.cancel();
   });
 
   it('releases a late permission grant even after cancellation', async () => {

@@ -175,6 +175,50 @@ def _details(ctx: RequestContext, rows: list[dict], fields: dict, versions=None)
     return result
 
 
+def _spoken_offers(offers: list[dict], destination: str) -> list[dict]:
+    """Keep local and unrelated transit times out of destination-specific answers."""
+    if not destination:
+        return offers
+    result = []
+    for offer in offers:
+        item = offer.copy()
+        route = item["delivery_route"] if item["delivery_status"] == "estimated" else None
+        if route != "local":
+            item.pop("lead_days", None)
+        # The delivery specialist checks the selected estimate against its source.
+        item["attributes"] = {
+            key: value for key, value in offer["attributes"].items()
+            if not key.endswith("_days") or key == f"{route}_days"
+        }
+        result.append(item)
+    return result
+
+
+def _comparison(offers: list[dict], quantity: str) -> dict:
+    """Compare only eligible, like-for-like offers in the spoken shortlist."""
+    if len(offers) < 2:
+        return {}
+    first = offers[0]  # The manager ranks by unit price, then delivery time.
+    timed = [o for o in offers if o["delivery_status"] == "estimated"]
+    comparison = {"lowest_base_total_offers": [
+        o["offer_number"] for o in offers if o["price_minor"] == first["price_minor"]
+    ]}
+    if timed:
+        fastest = min(timed, key=lambda o: o["delivery_days"])
+        comparison["shortest_estimate_offers"] = [
+            o["offer_number"] for o in timed if o["delivery_days"] == fastest["delivery_days"]
+        ]
+        if first["delivery_days"] is not None and fastest["delivery_days"] < first["delivery_days"]:
+            delta = fastest["price_minor"] - first["price_minor"]
+            comparison["tradeoff"] = {
+                "compared_to_offer": first["offer_number"], "offer": fastest["offer_number"],
+                "estimated_days_saved": first["delivery_days"] - fastest["delivery_days"],
+                "extra_base_cost": _cost({**first, "price_minor": delta}, quantity),
+                "currency": first["currency"],
+            }
+    return {"comparison_among_shown": comparison}
+
+
 def _preview_summary(offers: list[dict], count: int, fields: dict) -> str:
     if not offers:
         return ("No matching stock in the marketplace or this workspace. "
@@ -237,6 +281,10 @@ class Conversation:
                 patch[key] = value
                 continue
             if not isinstance(value, str):
+                # Keep a malformed correction invalid across turns. A later date
+                # or destination must not silently revive the previous value.
+                if key in ("profile", "quantity"):
+                    self._fields[key] = ""
                 return {"status": "needs_input", "missing": [], "invalid": {key: "Use text."},
                         "summary": f"Please clarify {key}.", "offers": [], "match_count": 0}
             value = value.strip()
@@ -247,11 +295,21 @@ class Conversation:
             elif key == "unit":
                 value = spoken_unit(value)
             patch[key] = value
-        if lookup and "product" in self._fields and (
+        if "product" in patch and "product" in self._fields and (
             product_terms(patch["product"]) != product_terms(self._fields["product"])
         ):
-            self._fields.clear()
-            self._basis.clear()
+            if lookup:
+                self._fields.clear()
+                self._basis.clear()
+            else:
+                # A corrected product needs its own amount and catalogue dimensions.
+                # Keep delivery, evidence and spending constraints unless replaced.
+                for key in ("quantity", "unit", "profile"):
+                    self._fields.pop(key, None)
+                self._basis.pop("unit", None)
+        if ("unit" in patch and "unit" in self._fields
+                and not units_match(patch["unit"], self._fields["unit"])):
+            self._fields.pop("quantity", None)
         self._fields.update(patch)
         for dimension, amount in (("unit", "quantity"), ("currency", "budget")):
             if amount in patch or dimension in patch:
@@ -302,7 +360,9 @@ class Conversation:
             await self.emit({"type": "catalogue", "product": product, "offers": cards,
                              "summary": summary})
         return {"status": "catalogue" if lookup and not invalid else "needs_input",
-                "summary": summary, "offers": offers, "match_count": len(rows),
+                "summary": summary, "offers": _spoken_offers(offers, destination),
+                "constraints": {k: v for k, v in self._fields.items() if k not in invalid},
+                "match_count": len(rows),
                 "missing": missing, "invalid": invalid}
 
     @staticmethod
@@ -438,6 +498,8 @@ class Conversation:
                          "proposal": {**proposal, "offers": public_rows},
                          "summary": summary})
         self._reviewable = [{"run_id": rid, "offer_id": row["offer_id"]} for row in rows]
-        return {"status": "completed", "summary": summary, "offers": offers,
+        return {"status": "completed", "summary": summary,
+                "offers": _spoken_offers(offers, req["destination"]),
+                "constraints": self._fields.copy(), **_comparison(offers, req["quantity"]),
                 "match_count": len(rows), "unresolved_fields": proposal["unresolved_fields"],
                 "missing": [], "invalid": {}}

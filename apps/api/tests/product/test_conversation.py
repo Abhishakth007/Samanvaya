@@ -441,6 +441,108 @@ def test_route_preview_questions_followups_and_safe_fields(desk):
     assert not call(deadline=day(2))["offers"]
 
 
+ROUTES = {"origin_city": "Surat", "origin_state": "Gujarat", "origin_country": "India",
+          "interstate": "yes", "interstate_days": "5", "international": "yes",
+          "international_days": "12", "export_countries": "UAE"}
+
+
+@pytest.mark.parametrize(("destination", "route", "days"), [
+    ("Pune", "interstate", 5), ("Dubai, UAE", "international", 12),
+    ("Surat", "local", 2), ("Unknown town", "unknown", None),
+])
+def test_only_destination_estimate_reaches_model_but_ui_keeps_full_route_data(
+    desk, destination, route, days,
+):
+    from samanvaya.intelligence.live_activity import review_result
+
+    call, events = desk
+    rice(product_name="1121 Basmati Rice", supplier_name="Apple", quantity="800",
+         attributes=ROUTES, lead_days=2)
+    preview = call(product="1121 Basmati Rice", quantity="500", unit="kg", destination=destination)
+    full = call(deadline=day(21))
+    assert full["status"] == "completed"
+    for ui in (events[0]["offers"][0], events[-1]["proposal"]["offers"][0]):
+        assert ui["lead_days"] == 2 and ui["attributes"] == ROUTES
+        assert ui["delivery_route"] == route and ui["delivery_days"] == days
+
+    async def emit(event):
+        pass
+
+    for response in (preview, full):
+        result = asyncio.run(review_result("search_offers", response, emit))
+        row, = result["offers"]
+        assert row["supplier_name"] == "Apple" and row["base_total"] == "50000.00"
+        assert row["delivery_days"] == days and row["delivery_route"] == route
+        if route == "local":
+            assert row["lead_days"] == 2
+        else:
+            assert "lead_days" not in row
+        times = {k: v for k, v in row["attributes"].items() if k.endswith("_days")}
+        assert times == ({f"{route}_days": str(days)} if route in ("interstate", "international") else {})
+        assert "inconsistent" not in result["specialist_checks"]["delivery"]
+        if days is not None:
+            assert f"{days} days" in result["summary"]
+        else:
+            assert "unconfirmed" in result["summary"]
+
+
+def test_faster_offer_delta_uses_route_and_updated_quantity(desk):
+    call, events = desk
+    rice(attributes=ROUTES, lead_days=2, price_minor=8000, quantity="800")
+    rice("other", attributes={**ROUTES, "interstate_days": "3"}, lead_days=6,
+         price_minor=8100, quantity="800")
+    first = call(**request(quantity="500", budget="41000"))
+    assert first["comparison_among_shown"] == {
+        "lowest_base_total_offers": [1], "shortest_estimate_offers": [2],
+        "tradeoff": {"compared_to_offer": 1, "offer": 2, "estimated_days_saved": 2,
+                     "extra_base_cost": "500.00", "currency": "INR"},
+    }
+    changed = call(quantity="12.5")
+    assert changed["comparison_among_shown"]["tradeoff"]["extra_base_cost"] == "12.50"
+    assert changed["constraints"] == request(quantity="12.5", budget="41000")
+    assert first["constraints"]["quantity"] == "500"
+    assert call(budget="1000")["match_count"] == 1
+    assert call("review_offer", offer_number=2)["status"] == "invalid_offer"
+
+
+def test_search_product_correction_rebinds_profile_and_requires_new_quantity(desk):
+    call, events = desk
+    rice(profile_id="food")
+    rice("cord", product_name="Cord", unit="m")
+    assert call(**request(profile="food", unit="kg", budget="2500"))["status"] == "completed"
+    change = call(product="Cord")
+    assert change["missing"] == ["quantity"]
+    assert "base_total" not in change["offers"][0]
+    assert "profile" not in change["constraints"] and "quantity" not in change["constraints"]
+    assert call("review_offer", offer_number=1)["status"] == "invalid_offer"
+    assert call(quantity="5")["status"] == "completed"
+    req = events[-1]["requirement"]
+    assert (req["profile_id"], req["quantity"], req["unit"]) == ("general", "5", "m")
+    assert req["budget_minor"] == 250000 and req["destination"] == "Pune"
+
+
+def test_explicit_unit_change_does_not_reuse_old_amount(desk):
+    call, _ = desk
+    rice()
+    rice("other", unit="bag")
+    assert call(**request(unit="kg"))["status"] == "completed"
+    assert "quantity" in call(unit="bag")["missing"]
+    assert call(quantity="1")["offers"][0]["base_total"] == "100.00"
+
+
+@pytest.mark.parametrize(("key", "bad", "correct"), [
+    ("quantity", 50, "50"), ("profile", None, "general"),
+])
+def test_malformed_correction_cannot_restore_old_constraint_on_next_turn(desk, key, bad, correct):
+    call, _ = desk
+    rice()
+    assert call(**request(profile="general", currency="INR", unit="kg"))["status"] == "completed"
+    assert key in call(**{key: bad})["invalid"]
+    assert key in call(destination="Delhi")["invalid"]
+    assert len(store.list("desk", "runs")) == 1
+    assert call(**{key: correct})["status"] == "completed"
+
+
 @pytest.mark.parametrize("tool", ["lookup_catalogue", "search_offers"])
 def test_trade_refusal_clears_review_and_does_not_start_another_run(desk, tool):
     call, events = desk

@@ -13,6 +13,7 @@
   gap: 8px;
 }
 .sv-voice .sv-header { justify-content: space-between; }
+.sv-voice .sv-header > div { min-width: 0; overflow-wrap: anywhere; }
 .sv-voice .sv-workspace { display: block; margin-top: 3px; font-size: 13px; overflow-wrap: anywhere; }
 .sv-voice.sv-listing {
   gap: 9px;
@@ -33,14 +34,37 @@
   align-items: center;
   gap: 8px;
 }
-.sv-voice .sv-listening {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  margin: 0 4px;
+.sv-voice .sv-turn { display: grid; gap: 5px; }
+.sv-voice .sv-hint { font-size: 13px; color: #445d57; }
+.sv-voice .sv-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 9px 12px;
+  color: #005948;
+  background: #e1f4ec;
+  border-radius: 10px;
+}
+.sv-live[data-state="speaking"] { color: #244e79; background: #e9f2fc; }
+.sv-live[data-state="checking"] { color: #624613; background: #fcf2da; }
+.sv-live:is([data-state="muted"], [data-state="text"]) { color: #405553; background: #e9eeee; }
+.sv-live strong { font-weight: 650; }
+.sv-live [data-mic] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sv-live [data-mic="on"]::before {
+  content: "";
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #008268;
-  box-shadow: 0 0 0 4px #e0f5ed;
+  background: #007660;
 }
 .sv-voice .sv-tool {
   font-size: 13px;
@@ -57,11 +81,12 @@
   border-top-color: currentColor;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .sv-voice .sv-live { transition: color .16s ease, background-color .16s ease; }
   .sv-voice .sv-tool[data-state="started"]::before { animation: sv-turn .9s linear infinite; }
 }
 @keyframes sv-turn { to { transform: rotate(1turn); } }
 
-/* Keep the conversation team's commands in reach of the composer. */
+/* The history expands below the composer so it won't displace the input. */
 .sv-team {
   container-type: inline-size;
   border-radius: 12px;

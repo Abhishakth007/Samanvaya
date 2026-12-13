@@ -80,6 +80,55 @@ def test_supplier_tools_only_prepare_drafts_or_give_guidance():
     assert "workspace" in prompt and "fill_listing" in prompt and "review" in prompt
     assert "fill_listings" in prompt and "full rows" in prompt and "shared facts" in prompt
     assert "unverified" in prompt and "human review" in prompt and "upload_ready" in prompt
+    assert "first turn" in prompt and "before speaking" in prompt and "one fill tool" in prompt
+    assert "latest language" in prompt and "recaps unless requested" in prompt
+    assert "explain_certification" in prompt and "never guess requirements" in prompt
+
+
+def test_first_turn_groups_only_unanswered_details_and_keeps_corrections(draft):
+    call, events = draft
+    first = {"supplier_name": "Apple", "product_name": "Basmati Rice", "quantity": "100", "unit": "kg"}
+    answer = call(**first)
+    assert events[0]["fields"] == first
+    assert answer["missing"][:2] == ["price", "currency"]
+    assert "price" in answer["summary"] and "currency" in answer["summary"]
+    assert all(value not in answer["summary"] for value in first.values())
+    price = call(price="42", quantity="90", origin_city="Karnal")
+    assert price["fields"]["quantity"] == "90"
+    assert "currency" in price["summary"] and "price" not in price["summary"]
+    origin = call(currency="INR")
+    assert "state" in origin["summary"] and "country" in origin["summary"]
+    assert "city" not in origin["summary"]
+    delivery = call(origin_state="Haryana", origin_country="India", lead_days="1",
+                    interstate="no", international="yes")
+    assert delivery["missing"] == ["export_countries", "international_days"]
+    assert "countries" in delivery["summary"] and "how long" in delivery["summary"]
+    assert all(event["summary"].count("?") == 1 for event in events)
+
+
+def test_unchanged_fill_returns_next_question_without_reapplying_the_form(draft):
+    call, events = draft
+    first = call(supplier_name="Orchid", product_name="Paper")
+    assert "stock" in first["summary"] and "unit" in first["summary"]
+    assert call(product_name=" Paper ") == call() == first
+    assert len(events) == 1
+    assert call(unit="box")["missing"][0] == "quantity"
+    assert "unit" not in events[-1]["summary"]
+    assert call(unit="piece")["fields"]["unit"] == "piece"
+    assert len(events) == 3
+
+
+def test_batch_shared_question_and_duplicate_snapshot(session):
+    conversation, events = session
+    rows = [{"product_name": name} for name in ("Paper", "Tape")]
+    first = asyncio.run(conversation.call("fill_listings", {"rows": rows}))
+    assert first["summary"].count("?") == 1 and "each product" in first["summary"]
+    assert asyncio.run(conversation.call("fill_listings", {"rows": rows})) == first
+    assert len(events) == 1
+    rows[0]["supplier_name"] = "Orchid"
+    changed = asyncio.run(conversation.call("fill_listings", {"rows": rows}))
+    assert "Row 1" in changed["summary"] and "each product" not in changed["summary"]
+    assert len(events) == 2 and "supplier_name" not in events[0]["rows"][0]["fields"]
 
 
 @pytest.mark.parametrize(("args", "sources"), [
