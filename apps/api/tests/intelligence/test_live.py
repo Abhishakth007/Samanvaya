@@ -29,7 +29,7 @@ def server(monkeypatch):
     state.decisions = []
     state.checks = []
 
-    async def check(side, previous, user, proposal):
+    async def check(side, previous, user, proposal, client=None):
         state.checks.append((side, previous, user, proposal))
         if not user or not proposal:
             return live_scope.Decision.DENY
@@ -473,3 +473,34 @@ def test_interrupted_audio_and_untranscribed_reply_are_discarded(server):
         assert ws.receive_json()["type"] == "transcript"
         closed(ws, 1000)
     assert server.checks == [("buyer", "", "Basmati Rice", {})]
+
+
+@pytest.mark.parametrize("decision", [live_scope.Decision.ALLOW, live_scope.Decision.DENY])
+def test_supplier_question_checks_the_tool_then_the_exact_spoken_text(server, monkeypatch, decision):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(live_scope, "synthesize", AsyncMock(return_value=PCM))
+    server.roles = {"supplier"}
+    server.decisions = [live_scope.Decision.ALLOW, decision]
+    server.turns = [[{"input_transcription": {"text": "I have rice", "finished": True}},
+                     types.LiveServerMessage(tool_call={"function_calls": [
+                         {"id": "draft", "name": "fill_listing", "args": {"product_name": "rice"}},
+                     ]})]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(SUPPLY)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
+        assert ws.receive_json()["state"] == "started"
+        assert ws.receive_json()["type"] == "supplier_draft"
+        assert ws.receive_json()["state"] == "completed"
+        event = ws.receive_json()
+        if decision is live_scope.Decision.ALLOW:
+            assert event["text"] == "What business name should I use?"
+            assert ws.receive_bytes() == PCM
+        else:
+            assert event["redirect"]
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert server.checks[0][3]["tools"][0]["name"] == "fill_listing"
+    assert server.checks[1][3] == {"reply": "What business name should I use?"}

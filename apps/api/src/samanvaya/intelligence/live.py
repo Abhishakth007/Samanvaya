@@ -1,7 +1,7 @@
 """Buyer and supplier conversations. PCM16 LE in at 16 kHz, out at 24 kHz."""
 import asyncio
 import os
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, WebSocketException
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..product.access import authorize, require_role
 from ..product.ports import RequestContext
+from .adapters.gemini import VertexGemini
 from .live_scope import LiveScope
 from .live_tools import LiveTools
 from .observability import record_model_operation, start_timer
@@ -84,6 +85,7 @@ class Hello(BaseModel):
     wid: str = Field(min_length=1, max_length=240)
     token: str = Field(min_length=1, max_length=8192)
     conversation: bool = Field(default=False, strict=True)
+    audio_output: bool = Field(default=True, strict=True)
     side: Literal["buyer", "supplier"] = "buyer"
 
 
@@ -154,6 +156,7 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
             received = True
             if tools and message.tool_call_cancellation:
                 tools.cancel(message.tool_call_cancellation.ids or [])
+                scope.cancel_calls(message.tool_call_cancellation.ids or [])
             content = message.server_content
             if content and content.interrupted:
                 scope.reset()
@@ -170,7 +173,7 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 calls = message.tool_call.function_calls
                 proposal = [{"name": c.name, "args": c.args} for c in calls]
                 if await scope.permits({"tools": proposal}):
-                    tools.enqueue(calls)
+                    tools.enqueue(calls, scope.on_result(ws))
                 else:
                     await session.send_tool_response(function_responses=[
                         types.FunctionResponse(id=c.id, name=c.name or "unavailable",
@@ -193,8 +196,7 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
 
 
 async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None,
-                 side: str) -> None:
-    scope = LiveScope(side, ws.send_json)
+                 scope: LiveScope) -> None:
     tasks = [asyncio.create_task(_microphone(ws, session, scope, tools is not None)),
              asyncio.create_task(_responses(ws, session, scope, tools))]
     if tools:
@@ -204,6 +206,8 @@ async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveToo
         for task in done:
             task.result()
     finally:
+        if scope.quick is not None:
+            tasks.append(scope.quick)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -250,7 +254,7 @@ async def _connect(ws: WebSocket) -> None:
                         end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
                         prefix_padding_ms=220,
                         # Keep a brief, mid-request pause inside the same turn.
-                        silence_duration_ms=1150,
+                        silence_duration_ms=930,
                     ),
                 ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
@@ -261,8 +265,12 @@ async def _connect(ws: WebSocket) -> None:
             async with genai.Client(vertexai=True, project=project, location=location).aio as client:
                 async with client.live.connect(model=model, config=config) as session:
                     deadline.reschedule(asyncio.get_running_loop().time() + seconds)
-                    await ws.send_json({"type": "ready", "seconds": seconds})
-                    await _relay(ws, session, tools, hello.side)
+                    # Reuse TLS connections and credentials within this socket, never verdicts.
+                    model = VertexGemini.configured()
+                    async with (model.open_client() if model else nullcontext()) as checker:
+                        scope = LiveScope(hello.side, ws.send_json, checker, hello.audio_output)
+                        await ws.send_json({"type": "ready", "seconds": seconds})
+                        await _relay(ws, session, tools, scope)
     except WebSocketDisconnect:
         if started is not None:
             record_model_operation("live", started)

@@ -76,6 +76,7 @@ function setup() {
     socket.onopen();
     expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
       wid: 'workspace', token: 'test', conversation: true, ...(side === 'supplier' ? {side} : {}),
+      ...(mode === 'text' ? {audio_output: false} : {}),
     });
     socket.receive({type: 'ready', seconds: 240});
     return session;

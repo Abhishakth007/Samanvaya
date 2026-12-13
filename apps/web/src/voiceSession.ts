@@ -267,6 +267,7 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
     ws.onopen = () => {
       if (!disposed) ws.send(JSON.stringify({
         wid, token: credential, conversation: true, side: side === 'supplier' ? side : undefined,
+        audio_output: mode === 'text' ? false : undefined,
       }));
     };
     ws.onclose = event => finish(event.code === 1000 && listening ? '' : errors[event.code] || unavailable);

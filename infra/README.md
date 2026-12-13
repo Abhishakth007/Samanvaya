@@ -12,7 +12,9 @@ Use the variable names in apps/api/.env.example. Configure the Identity Platform
 
 Configure TEXT_MODEL and MODEL_LOCATION for extraction and product wording. Set LIVE_MODEL, LIVE_LOCATION and ALLOWED_ORIGINS for voice. List the exact browser origins, separated by commas. Model processing location is independent of Firestore location. Cloud Build updates the base variables and preserves these separately configured service settings. SAMANVAYA_LOCAL must remain off outside isolated development.
 
-The daily usage controls are shared by the project and reset at UTC midnight. The defaults permit 100 sourcing runs, 30 extractions and 1,000 counted writes. There is no daily limit on opening Gemini Live sessions. A conversation runs for up to four minutes and legacy dictation for up to two. A search started during a conversation counts as a sourcing run. These thresholds do not cap total billing. Monitor Live usage separately.
+Live also requires TEXT_MODEL and MODEL_LOCATION for independent checks on tool calls and replies. Enable the Cloud Text-to-Speech API for faster routine English catalogue replies and supplier questions. The server prepares Chirp 3 HD audio while it checks the full text. Both audio and captions stay private until approval. If synthesis fails, the native Live reply requires its own check. Text-only clients can request `audio_output: false` to skip Chirp and audio downloads.
+
+The daily usage controls are shared by the project and reset at UTC midnight. The defaults permit 100 sourcing runs, 30 extractions and 1,000 counted writes. There is no daily limit on opening Gemini Live sessions. A conversation runs for up to four minutes and legacy dictation for up to two. A search started during a conversation counts as a sourcing run. These thresholds do not cap total billing. Monitor Live, scope checks and speech synthesis separately.
 
 ## Configuration and prerequisites
 

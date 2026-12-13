@@ -7,7 +7,7 @@ from typing import Literal
 
 _LOG = logging.getLogger("samanvaya.intelligence")
 _LOG.setLevel(logging.INFO)
-Operation = Literal["text", "document", "live", "scope", "lookup_catalogue", "search_offers", "review_offer", "fill_listing"]
+Operation = Literal["text", "document", "live", "scope", "tts", "lookup_catalogue", "search_offers", "review_offer", "fill_listing"]
 _USAGE_FIELDS = (
     "prompt_token_count",
     "candidates_token_count",

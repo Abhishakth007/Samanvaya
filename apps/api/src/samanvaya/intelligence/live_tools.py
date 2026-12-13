@@ -116,7 +116,7 @@ class LiveTools:
         self.cancelled: set[str] = set()
         self.active = None
 
-    def enqueue(self, calls):
+    def enqueue(self, calls, on_result=None):
         self.count += len(calls)
         if self.count > MAX_CALLS or self.queue.full():
             raise WebSocketException(4429)
@@ -125,7 +125,7 @@ class LiveTools:
             raise WebSocketException(1008)
         self.seen.update(ids)
         self.pending.update(ids)
-        self.queue.put_nowait(calls)
+        self.queue.put_nowait((calls, on_result))
 
     def cancel(self, ids):
         self.cancelled.update(self.pending.intersection(ids))
@@ -177,7 +177,7 @@ class LiveTools:
 
     async def run(self, session):
         while True:
-            calls = await self.queue.get()
+            calls, on_result = await self.queue.get()
             responses = []
             for call in calls:
                 if call.id in self.cancelled:
@@ -190,4 +190,6 @@ class LiveTools:
             responses = [r for r in responses if r.id not in self.cancelled]
             self.pending.difference_update(call.id for call in calls)
             if responses:
+                if on_result and len(calls) == len(responses) == 1:
+                    on_result(responses[0])
                 await session.send_tool_response(function_responses=responses)

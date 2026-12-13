@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Self
 
@@ -26,12 +27,23 @@ class VertexGemini:
         ]
         return cls(*values) if all(values) else None
 
+    def open_client(self, seconds=8):
+        from google import genai
+        from google.genai import types
+
+        return genai.Client(
+            vertexai=True, project=self.project, location=self.location,
+            http_options=types.HttpOptions(
+                api_version="v1", timeout=seconds * 1000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        ).aio
+
     async def generate(
         self, instruction: str, data: str | DocumentContent, schema: dict[str, object],
-        *, scope_check: bool = False,
+        *, scope_check: bool = False, session_client=None,
     ) -> object:
         """Generate schema-constrained JSON from authorized text or document data."""
-        from google import genai
         from google.genai import types
 
         document = isinstance(data, DocumentContent)
@@ -42,18 +54,11 @@ class VertexGemini:
             types.Part.from_bytes(data=data.content, mime_type=data.media_type)
             if document else data
         )
-        options = types.HttpOptions(
-            api_version="v1", timeout=seconds * 1000,
-            retry_options=types.HttpRetryOptions(attempts=1),
-        )
         try:
             async with asyncio.timeout(seconds):
-                async with genai.Client(
-                    vertexai=True,
-                    project=self.project,
-                    location=self.location,
-                    http_options=options,
-                ).aio as client:
+                connection = (nullcontext(session_client) if session_client is not None
+                              else self.open_client(seconds))
+                async with connection as client:
                     response = await client.models.generate_content(
                         model=self.model,
                         contents=content,

@@ -1192,6 +1192,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "firebase-admin" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "google-genai" },
     { name = "pillow" },
     { name = "pypdf" },
@@ -1209,6 +1210,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = "==0.168.0" },
     { name = "firebase-admin", specifier = "==6.8.0" },
+    { name = "google-auth", extras = ["requests"], specifier = "==2.63.5" },
     { name = "google-genai", specifier = "==3.9.0" },
     { name = "pillow", specifier = "==13.0.0" },
     { name = "pypdf", specifier = "==7.3.1" },
