@@ -174,6 +174,8 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
             if content and content.interrupted:
                 continue
             if tools and message.tool_call and message.tool_call.function_calls:
+                scope.saw_tool = True
+                scope.cancel_recovery()
                 calls = message.tool_call.function_calls
                 proposal = [{"name": c.name, "args": c.args} for c in calls]
                 if not scope.blocked:
@@ -196,8 +198,18 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: Liv
                 if (not part.thought and blob and blob.data
                         and (blob.mime_type or "").startswith("audio/pcm")):
                     pcm.extend(blob.data)
+            if text and tools and not tools.batch_active:
+                scope.start_recovery()
             if text or pcm:
                 await scope.part(ws, text or "", pcm, tools is not None)
+            recovery = scope.recovery
+            if recovery is not None and tools and scope.sent and not scope.blocked:
+                if content.turn_complete and not recovery.done():
+                    await asyncio.wait([recovery], timeout=.35)
+                if recovery is scope.recovery and recovery.done() and not recovery.cancelled():
+                    scope.saw_tool = True
+                    scope.recovery = None
+                    await tools.recover(recovery.result())
             if content.turn_complete:
                 await scope.release(ws, tools is not None)
         if not received:
@@ -216,6 +228,8 @@ async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveToo
             task.result()
     finally:
         tasks.extend(task for _, _, task in scope.pending)
+        if scope.recovery is not None:
+            tasks.append(scope.recovery)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

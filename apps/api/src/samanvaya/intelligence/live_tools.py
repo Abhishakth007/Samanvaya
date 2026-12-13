@@ -135,6 +135,16 @@ class LiveTools:
         self.seen: set[str] = set()
         self.cancelled: set[str] = set()
         self.active = None
+        self.batch_active = False
+
+    async def recover(self, args):
+        # This is a server-initiated preview. The Live session has no outstanding
+        # function call to answer. Never send an unsolicited response back to it.
+        if (not args or "fill_listing" not in self.allowed or self.batch_active
+                or self.count >= MAX_CALLS or self.pending or self.active or not self.queue.empty()):
+            return
+        self.count += 1
+        await self.execute(types.FunctionCall(name="fill_listing", args=args))
 
     def enqueue(self, calls, on_result=None):
         self.count += len(calls)
@@ -159,6 +169,8 @@ class LiveTools:
             if current != self.ctx:
                 raise HTTPException(403)
             result = await self.conversation.call(name, args)
+            if name in {"fill_listing", "fill_listings"} and not result.get("error"):
+                self.batch_active = name == "fill_listings"
             result = await review_result(name, result, self.emit)
         except BaseException as exc:
             record_model_operation(name, started, error=exc)

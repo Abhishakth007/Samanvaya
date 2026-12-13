@@ -46,10 +46,10 @@ class Decision(Enum):
 _WORDS = frozenset("""
     a an the this that it its is are for of on to from at with by and per in
     you your we do does would can could should or what which where when how many much need
-    quantity amount price costs cost priced each rate unit units kg kilogram kilograms
+    quantity amount price costs cost priced each rate unit units kg kilogram kilograms currency
     grams gram bags pieces pack packs boxes tons tonnes metres meters per rupees
     rupee inr dollars usd business company stock listed listing available supplier
-    shipping ship ships deliver delivered delivery lead time days day takes take
+    shipping ship ships deliver delivered delivery lead time days day takes take goods
     city state province region country origin dispatch location destination local
     interstate international countries states other also charge usually within
     marketplace has have total base plus taxes freight confirm any like required recorded
@@ -107,6 +107,7 @@ class LiveScope:
         self.checks = 0
         self.checking = False
         self.version = 0
+        self.recovery = None
         self.pending = []
         self.reset()
 
@@ -115,6 +116,7 @@ class LiveScope:
             await self.emit(dict(type="activity", agent=agent, tool=tool, state=state, label=label))
 
     def cancel(self):
+        self.cancel_recovery()
         for _, _, task in self.pending:
             task.cancel()
         self.pending.clear()
@@ -133,6 +135,36 @@ class LiveScope:
         self.segmented = False
         self.unpaired = False
         self.numbers = None
+        self.saw_tool = False
+
+    def cancel_recovery(self):
+        if self.recovery is not None:
+            self.recovery.cancel()
+            self.recovery = None
+
+    def start_recovery(self):
+        """Speculate only when a supplier reply has begun without a tool call."""
+        if (self.side != "supplier" or not self.streaming or self.blocked or self.saw_tool
+                or self.recovery is not None or not self.user.strip()):
+            return
+        version, user = self.version, self.user
+
+        async def checked():
+            from .listing_recovery import recover_listing
+            try:
+                args = await recover_listing(user, self.previous, self.client)
+                if (not args or self.version != version or self.user != user or self.blocked
+                        or prohibited_trade(json.dumps(args, ensure_ascii=False))):
+                    return None
+                proposal = {"tools": [{"name": "fill_listing", "args": args}]}
+                if await self._check(proposal) is Decision.ALLOW:
+                    return args
+            except Exception:
+                # The original audio remains independently guarded and usable.
+                return None
+            return None
+
+        self.recovery = asyncio.create_task(checked())
 
     def on_result(self):
         version, user = self.version, self.user

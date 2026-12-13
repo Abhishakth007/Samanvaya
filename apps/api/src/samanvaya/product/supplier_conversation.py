@@ -153,7 +153,10 @@ For one product, after the certification questions, read back the complete listi
 origin, routes, timing and any certifications as unverified supplier claims.
 Invite corrections and ask them to review the form. For later corrections, acknowledge
 only the changed fields unless asked for a full summary. Explain that
-only they can publish after review. Never claim anything has been saved or published."""
+only they can publish after review. Never claim anything has been saved or published.
+On every turn with listing facts, call fill_listing or fill_listings BEFORE replying,
+even on the very first turn and even when fields are missing. A spoken reply alone
+does not update the supplier's screen."""
 
 
 def _field(key: str, value: object) -> str:
