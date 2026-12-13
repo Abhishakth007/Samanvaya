@@ -70,6 +70,24 @@ def desk(monkeypatch):
     store.reset()
 
 
+def test_live_product_is_already_extracted_but_each_search_rechecks_stock(desk, monkeypatch):
+    from unittest.mock import AsyncMock
+    from samanvaya.intelligence.service import VertexGemini
+
+    model = AsyncMock()
+    model.generate.return_value = "Rice"
+    monkeypatch.setattr(VertexGemini, "configured", lambda: model)
+    call, events = desk
+    rice()
+    rice("plain", product_name="Rice")
+    result = call(**request(unit="kg", profile="general", currency="INR"))
+    assert [row["product_name"] for row in result["offers"]] == [RICE]
+    rice(quantity="10", source_revision="rice-v2")
+    assert not call(quantity="30")["offers"]
+    assert len([event for event in events if event["type"] == "search_started"]) == 2
+    model.generate.assert_not_awaited()
+
+
 def test_rice_lookup_partial_search_followup_and_review(desk):
     call, events = desk
     rice()

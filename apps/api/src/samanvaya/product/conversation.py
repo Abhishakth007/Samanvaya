@@ -478,7 +478,7 @@ class Conversation:
         ), self.ctx)
         rid = run["run_id"]
         await self.emit({"type": "search_started", "run_id": rid, "requirement": req})
-        proposal = await sourcing.execute(rid, sourcing.Input(), self.ctx)
+        proposal = await sourcing.execute_search(rid, self.ctx, structured_product=True)
         rows = proposal["offers"]
         offers = await run_in_threadpool(_details, self.ctx, rows, req, proposal["source_versions"])
         summary = proposal["public_summary"]

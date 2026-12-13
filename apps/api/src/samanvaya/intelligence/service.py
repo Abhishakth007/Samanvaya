@@ -354,7 +354,7 @@ class _Run:
         await self.report(summary, _offer_versions(ranked))
         return ranked
 
-    async def execute(self) -> SourcingProposal:
+    async def execute(self, *, structured_product: bool = False) -> SourcingProposal:
         await self.emit("task.started", "Coordinating checks for this request version.")
         supplier = await self.dispatch(
             "supplier", "Check supplier offers against the request.",
@@ -369,7 +369,9 @@ class _Run:
             "Ranking by base cost, then shorter lead time.", self.alternatives,
         )
         blocked = Counter()
-        terms = await self.interpret()
+        # Live already extracted a structured product. The free-text interpreter
+        # can only return the same literal terms, even on errors or mismatches.
+        terms = product_terms(self.req["product_query"]) if structured_product else await self.interpret()
         matches = await supplier(terms, blocked)
         eligible, versions = await evidence(matches, blocked)
         ranked = await alternatives(eligible, blocked)
@@ -408,14 +410,17 @@ class _Run:
         }
 
 
+@dataclass
 class AgentServiceImpl:
+    structured_product: bool = False
+
     async def run_sourcing(
         self, context: RequestContext, requirement: Requirement, gateway: ToolGateway, *, run_id: str,
     ) -> SourcingProposal:
         run = _Run(context, requirement, gateway, run_id)
         async with asyncio.timeout(55):
             try:
-                return await run.execute()
+                return await run.execute(structured_product=self.structured_product)
             except Exception:
                 await run.emit("task.failed", "The check could not finish.", error_code="check_failed")
                 raise

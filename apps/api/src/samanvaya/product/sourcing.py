@@ -564,6 +564,10 @@ def _finish(ctx, gateway, proposal: SourcingProposal):
 
 @router.post("/runs/{run_id}/execute")
 async def execute(run_id: ID, body: Input, ctx: RequestContext = Depends(context)):
+    return await execute_search(run_id, ctx, structured_product=False)
+
+
+async def execute_search(run_id: str, ctx: RequestContext, *, structured_product: bool):
     require_role(ctx, "buyer")
     run = await run_in_threadpool(_claim, ctx, run_id)
     if run and run["status"] == "running":
@@ -581,7 +585,7 @@ async def execute(run_id: ID, body: Input, ctx: RequestContext = Depends(context
         async with asyncio.timeout(EXECUTION_SECONDS):
             await run_in_threadpool(budget, ctx, "text")
             gateway = SourcingGateway(ctx, run["requirement"], run_id)
-            proposal = await AgentServiceImpl().run_sourcing(
+            proposal = await AgentServiceImpl(structured_product=structured_product).run_sourcing(
                 ctx, deepcopy(run["requirement"]), gateway, run_id=run_id,
             )
             return await run_in_threadpool(_finish, ctx, gateway, proposal)
