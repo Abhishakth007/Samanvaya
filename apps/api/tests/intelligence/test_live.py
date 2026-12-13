@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from google.genai import types
 
-from samanvaya.intelligence import live
+from samanvaya.intelligence import live, live_scope
 from samanvaya.product.ports import RequestContext
 
 PATH = "/ws/v1/live"
@@ -26,6 +26,16 @@ def server(monkeypatch):
     monkeypatch.setenv("ALLOWED_ORIGINS", f"https://other.example, {ORIGIN}/")
     monkeypatch.setattr(live, "FLUSH_SECONDS", 0.05)
     state = SimpleNamespace(calls=[], sent=[], roles={"buyer"}, turns=[], closed=False)
+    state.decisions = []
+    state.checks = []
+
+    async def check(side, previous, user, proposal):
+        state.checks.append((side, previous, user, proposal))
+        if not user or not proposal:
+            return live_scope.Decision.DENY
+        return state.decisions.pop(0) if state.decisions else live_scope.Decision.ALLOW
+
+    monkeypatch.setattr(live_scope, "check_scope", check)
 
     def authorize(wid, token):
         state.calls.append(("auth", wid, token))
@@ -155,6 +165,9 @@ def test_no_daily_live_counter_and_conservative_turn_detection(server, monkeypat
             assert detection.silence_duration_ms > 856
             assert detection.prefix_padding_ms >= 120
             assert config.activity_handling == types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS
+            ws.send_text("stop")
+            assert ws.receive_json()["type"] == "transcript"
+            closed(ws, 1000)
     assert server.calls.count(("connect", "test-model")) == 18
 
 
@@ -248,6 +261,7 @@ def test_disconnect_cancels_receive(server):
 
 
 TALK = {**HELLO, "conversation": True}
+RICE = {"input_transcription": {"text": "Basmati Rice", "finished": True}}
 
 
 def tool(name="lookup_catalogue", call_id="a"):
@@ -257,13 +271,14 @@ def tool(name="lookup_catalogue", call_id="a"):
 
 
 def test_conversation_has_only_lookup_search_and_review(server):
-    server.turns = [[{"output_transcription": {"text": "Hello"}, "turn_complete": True}]]
+    server.turns = [[RICE, {"output_transcription": {"text": "Hello"}, "turn_complete": True}]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(TALK)
         assert ws.receive_json()["type"] == "ready"
         names = {d.name for t in server.config.tools for d in t.function_declarations}
         assert names == {"lookup_catalogue", "search_offers", "review_offer"}
         assert server.config.output_audio_transcription
+        assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json()["text"] == "Hello"
         ws.send_json({"type": "message", "text": "How much for 50 kg?"})
         ws.send_bytes(PCM)
@@ -281,10 +296,11 @@ def test_conversation_replies_to_the_call_and_streams_public_results(server, mon
         return {"summary": "One supplier"}
 
     monkeypatch.setattr(Conversation, "call", lookup)
-    server.turns = [[tool()]]
+    server.turns = [[RICE, tool()]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(TALK)
         assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json() == {"type": "tool", "name": "lookup_catalogue", "state": "started"}
         assert ws.receive_json() == {"type": "tool", "name": "lookup_catalogue", "state": "completed"}
         ws.send_text("stop")
@@ -315,13 +331,14 @@ SUPPLY = {**TALK, "side": "supplier"}
 
 def test_supplier_session_collects_a_draft_without_buyer_tools(server):
     server.roles = {"supplier"}
-    server.turns = [[types.LiveServerMessage(tool_call={"function_calls": [
+    server.turns = [[RICE, types.LiveServerMessage(tool_call={"function_calls": [
         {"id": "draft", "name": "fill_listing", "args": {"product_name": "Basmati Rice"}},
     ]})]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(SUPPLY)
         assert ws.receive_json()["type"] == "ready"
         assert [f.name for t in server.config.tools for f in t.function_declarations] == ["fill_listing"]
+        assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json()["state"] == "started"
         draft = ws.receive_json()
         assert draft["type"] == "supplier_draft"
@@ -348,7 +365,7 @@ def test_side_is_checked_before_charging(server, hello, roles):
 ])
 def test_unavailable_actions_never_dispatched(server, hello, name):
     server.roles = {"buyer", "supplier"}
-    server.turns = [[tool(name)]]
+    server.turns = [[RICE, tool(name)]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(hello)
         assert ws.receive_json()["type"] == "ready"
@@ -368,10 +385,11 @@ def test_changed_membership_closes_before_tool_dispatch(server, monkeypatch):
         return ctx
 
     monkeypatch.setattr(live, "_check_access", changed)
-    server.turns = [[tool()]]
+    server.turns = [[RICE, tool()]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(TALK)
         assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
         assert ws.receive_json()["state"] == "started"
         assert ws.receive_json()["state"] == "completed"
         closed(ws, 4403)
@@ -379,7 +397,7 @@ def test_changed_membership_closes_before_tool_dispatch(server, monkeypatch):
 
 
 def test_cancelled_call_cannot_leak_a_stale_response(server):
-    server.turns = [[tool(), types.LiveServerMessage(tool_call_cancellation={"ids": ["a"]}),
+    server.turns = [[RICE, tool(), types.LiveServerMessage(tool_call_cancellation={"ids": ["a"]}),
                      tool("unavailable", "b")]]
     with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
         ws.send_json(TALK)
@@ -388,3 +406,70 @@ def test_cancelled_call_cannot_leak_a_stale_response(server):
         while ws.receive()["type"] != "websocket.close":
             pass
     assert [r.id for r in server.responses] == ["b"]
+
+
+BIO = {"input_transcription": {"text": "Who is Ronaldo?", "finished": True}}
+SOUND = {"model_turn": {"parts": [{"inline_data": {"data": PCM, "mime_type": "audio/pcm"}}]}}
+
+
+@pytest.mark.parametrize("hello", [HELLO, TALK, SUPPLY])
+@pytest.mark.parametrize("decision", [live_scope.Decision.DENY, live_scope.Decision.UNAVAILABLE])
+def test_no_early_audio_or_caption_then_recovery(server, hello, decision):
+    server.roles = {"buyer", "supplier"}
+    server.decisions = [decision]
+    server.turns = [
+        [SOUND, BIO, {"output_transcription": {"text": "Football"}},
+         {"output_transcription": {"text": " player"}, "turn_complete": True}],
+        [RICE, SOUND, {"output_transcription": {"text": "How much?"}, "turn_complete": True}],
+    ]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(hello)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["text"] == "Who is Ronaldo?"
+        redirect = ws.receive_json()
+        assert redirect["redirect"] and redirect["final"] and "Football" not in redirect["text"]
+        assert ("try again" in redirect["text"]) == (decision is live_scope.Decision.UNAVAILABLE)
+        assert ws.receive_json()["text"] == "Basmati Rice"
+        if hello != HELLO:
+            assert ws.receive_json()["text"] == "How much?"
+        assert ws.receive_bytes() == PCM
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert server.checks[0][3] == {"reply": "Football player"}
+    assert server.checks[1][1] == ""
+
+
+@pytest.mark.parametrize("hello,name", [(TALK, "search_offers"), (SUPPLY, "fill_listing")])
+def test_denied_tool_never_reaches_queue_or_leaks_followup(server, hello, name):
+    server.roles = {"buyer", "supplier"}
+    server.decisions = [live_scope.Decision.DENY]
+    server.turns = [[BIO, tool(name), SOUND,
+                     {"output_transcription": {"text": "Football"}, "turn_complete": True}], [RICE]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(hello)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
+        assert ws.receive_json()["redirect"] is True
+        assert ws.receive_json()["text"] == "Basmati Rice"
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert len(server.checks) == 1 and server.checks[0][3]["tools"][0]["name"] == name
+    assert server.responses[0].response == {"error": "Outside marketplace scope."}
+    assert len([c for c in server.calls if c[0] == "auth"]) == 1
+
+
+def test_interrupted_audio_and_untranscribed_reply_are_discarded(server):
+    server.turns = [[BIO, SOUND, {"interrupted": True}], [RICE, SOUND, {"turn_complete": True}]]
+    with server.http.websocket_connect(PATH, headers=HEADERS) as ws:
+        ws.send_json(TALK)
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "transcript"
+        assert ws.receive_json()["type"] == "interrupted"
+        assert ws.receive_json()["text"] == "Basmati Rice"
+        assert ws.receive_json()["redirect"] is True
+        ws.send_text("stop")
+        assert ws.receive_json()["type"] == "transcript"
+        closed(ws, 1000)
+    assert server.checks == [("buyer", "", "Basmati Rice", {})]

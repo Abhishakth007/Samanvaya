@@ -174,6 +174,28 @@ describe('Live conversation', () => {
     expect(audio.resume).not.toHaveBeenCalled();
   });
 
+  it('speaks only a fixed redirect in voice mode and stops for the next user turn', async () => {
+    const speak = vi.fn(), cancel = vi.fn();
+    vi.stubGlobal('speechSynthesis', {speak, cancel});
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const {connect, socket, callbacks} = setup();
+    const session = await connect();
+    const redirect = {type: 'assistant', text: 'Which product?', redirect: true, final: true};
+    socket.receive(redirect);
+    expect(callbacks.caption).toHaveBeenCalledWith(redirect);
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({text: redirect.text}));
+    socket.receive({type: 'transcript', text: 'Rice', final: true});
+    expect(cancel).toHaveBeenCalledOnce();
+    socket.receive({type: 'assistant', text: 'One offer.', final: true});
+    expect(speak).toHaveBeenCalledOnce();
+    session.cancel();
+    const typed = setup();
+    await typed.connect('text');
+    typed.socket.receive(redirect);
+    expect(speak).toHaveBeenCalledOnce();
+    expect(typed.callbacks.caption).toHaveBeenCalledWith(redirect);
+  });
+
   it('filters the outgoing stream and drops pending speech immediately on mute', async () => {
     const {connect, socket, port, getUserMedia} = setup();
     const session = await connect('voice', 'supplier');

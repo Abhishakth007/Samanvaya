@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..product.access import authorize, require_role
 from ..product.ports import RequestContext
+from .live_scope import LiveScope
 from .live_tools import LiveTools
 from .observability import record_model_operation, start_timer
 
@@ -23,6 +24,8 @@ FLUSH_SECONDS = 2
 PCM_BYTES_PER_SECOND = 32_000
 
 TURN_INSTRUCTIONS = (
+    "Keep replies to marketplace sourcing, product listings and app help. For any unrelated "
+    "request, ask one short question about their sourcing or listing needs without using tools. "
     "Listen for complete, directed speech. Ignore background sounds and side conversations. "
     "Answer once per request. If interrupted, listen and address the new information without "
     "restarting your previous answer. Do not repeat a question, greeting or recap unless asked. "
@@ -98,7 +101,7 @@ def _check_access(hello: Hello) -> RequestContext:
     return ctx
 
 
-async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, conversation=False) -> None:
+async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, scope: LiveScope, conversation=False) -> None:
     # Accommodate network jitter without allowing faster-than-real-time uploads.
     clock = asyncio.get_running_loop().time
     credit = PCM_BYTES_PER_SECOND
@@ -124,6 +127,7 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, conversat
                 message = Message.model_validate_json(raw)
             except ValidationError:
                 raise WebSocketException(1008) from None
+            scope.hear(message.text)
             await session.send_realtime_input(text=message.text)
             continue
 
@@ -141,7 +145,8 @@ async def _microphone(ws: WebSocket, session: genai.live.AsyncSession, conversat
         ))
 
 
-async def _responses(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None = None) -> None:
+async def _responses(ws: WebSocket, session: genai.live.AsyncSession, scope: LiveScope,
+                     tools: LiveTools | None = None) -> None:
     # Each SDK receive() iterator ends at the end of a single turn.
     while True:
         received = False
@@ -149,39 +154,49 @@ async def _responses(ws: WebSocket, session: genai.live.AsyncSession, tools: Liv
             received = True
             if tools and message.tool_call_cancellation:
                 tools.cancel(message.tool_call_cancellation.ids or [])
-            if tools and message.tool_call and message.tool_call.function_calls:
-                tools.enqueue(message.tool_call.function_calls)
             content = message.server_content
-            if not content:
-                continue
-            if content.interrupted:
+            if content and content.interrupted:
+                scope.reset()
                 await ws.send_json({"type": "interrupted"})
-            speech = content.input_transcription
+            speech = content.input_transcription if content else None
             if speech and (speech.text or speech.finished):
+                scope.hear(speech.text)
                 await ws.send_json({
                     "type": "transcript", "text": speech.text or "", "final": bool(speech.finished),
                 })
-            if tools and not content.interrupted:
-                output = content.output_transcription
-                if output or content.turn_complete:
-                    await ws.send_json({
-                        "type": "assistant", "text": (output.text or "") if output else "",
-                        "final": bool(content.turn_complete),
-                    })
-            if content.interrupted or not content.model_turn:
+            if content and content.interrupted:
                 continue
-            for part in content.model_turn.parts or []:
+            if tools and message.tool_call and message.tool_call.function_calls:
+                calls = message.tool_call.function_calls
+                proposal = [{"name": c.name, "args": c.args} for c in calls]
+                if await scope.permits({"tools": proposal}):
+                    tools.enqueue(calls)
+                else:
+                    await session.send_tool_response(function_responses=[
+                        types.FunctionResponse(id=c.id, name=c.name or "unavailable",
+                                               response={"error": "Outside marketplace scope."})
+                        for c in calls
+                    ])
+            if not content:
+                continue
+            if content.output_transcription:
+                scope.buffer(text=content.output_transcription.text or "")
+            for part in (content.model_turn.parts or []) if content.model_turn else ():
                 blob = part.inline_data
                 if (not part.thought and blob and blob.data
                         and (blob.mime_type or "").startswith("audio/pcm")):
-                    await ws.send_bytes(blob.data)
+                    scope.buffer(pcm=blob.data)
+            if content.turn_complete:
+                await scope.release(ws, tools is not None)
         if not received:
             raise WebSocketException(1013)
 
 
-async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None = None) -> None:
-    tasks = [asyncio.create_task(_microphone(ws, session, tools is not None)),
-             asyncio.create_task(_responses(ws, session, tools))]
+async def _relay(ws: WebSocket, session: genai.live.AsyncSession, tools: LiveTools | None,
+                 side: str) -> None:
+    scope = LiveScope(side, ws.send_json)
+    tasks = [asyncio.create_task(_microphone(ws, session, scope, tools is not None)),
+             asyncio.create_task(_responses(ws, session, scope, tools))]
     if tools:
         tasks.append(asyncio.create_task(tools.run(session)))
     try:
@@ -239,7 +254,7 @@ async def _connect(ws: WebSocket) -> None:
                     ),
                 ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
-                output_audio_transcription=types.AudioTranscriptionConfig() if tools else None,
+                output_audio_transcription=types.AudioTranscriptionConfig(),
                 system_instruction=prompt + "\n" + TURN_INSTRUCTIONS,
                 tools=functions,
             )
@@ -247,7 +262,7 @@ async def _connect(ws: WebSocket) -> None:
                 async with client.live.connect(model=model, config=config) as session:
                     deadline.reschedule(asyncio.get_running_loop().time() + seconds)
                     await ws.send_json({"type": "ready", "seconds": seconds})
-                    await _relay(ws, session, tools)
+                    await _relay(ws, session, tools, hello.side)
     except WebSocketDisconnect:
         if started is not None:
             record_model_operation("live", started)

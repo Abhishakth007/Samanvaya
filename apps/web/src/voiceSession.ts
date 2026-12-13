@@ -57,12 +57,30 @@ export type Recognizer = new () => Recognition;
 
 class Playback {
   private sources = new Set<AudioBufferSourceNode>();
+  private redirect?: SpeechSynthesisUtterance;
   private next = 0;
   constructor(private audio: AudioContext, private speaking: (active: boolean) => void) {}
 
-  get active() { return this.sources.size > 0; }
+  get active() { return this.sources.size > 0 || !!this.redirect; }
+
+  speakRedirect(text: string) {
+    this.interrupt();
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    // Only fixed server redirects may use speech synthesis. Captions always work.
+    const speech = this.redirect = new SpeechSynthesisUtterance(text);
+    speech.lang = 'en-IN';
+    speech.onend = speech.onerror = () => {
+      if (this.redirect === speech) {
+        this.redirect = undefined;
+        this.speaking(false);
+      }
+    };
+    this.speaking(true);
+    try { window.speechSynthesis.speak(speech); } catch { this.interrupt(); }
+  }
 
   play(bytes: ArrayBuffer) {
+    if (this.redirect) this.interrupt();
     if (!bytes.byteLength || bytes.byteLength % 2) return;
     const pcm = new DataView(bytes);
     const buffer = this.audio.createBuffer(1, pcm.byteLength / 2, 24000);
@@ -83,6 +101,11 @@ class Playback {
   }
 
   interrupt() {
+    if (this.redirect) {
+      this.redirect = undefined;
+      window.speechSynthesis.cancel();
+      this.speaking(false);
+    }
     for (const source of this.sources) source.stop();
     if (this.sources.size) this.speaking(false);
     this.sources.clear();
@@ -264,7 +287,12 @@ export function startVoice(wid: string, mode: Mode, callbacks: Callbacks, side: 
         switch (message.type) {
           case 'assistant':
           case 'transcript':
-            if (typeof message.text === 'string' && typeof message.final === 'boolean') callbacks.caption(message);
+            if (typeof message.text !== 'string' || typeof message.final !== 'boolean') break;
+            if (message.type === 'transcript' && message.text && playback?.active) playback.interrupt();
+            callbacks.caption(message);
+            if (!finishing && message.type === 'assistant' && message.redirect === true && message.final) {
+              playback?.speakRedirect(message.text);
+            }
             break;
           case 'interrupted':
             playback?.interrupt();

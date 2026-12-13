@@ -28,13 +28,14 @@ class VertexGemini:
 
     async def generate(
         self, instruction: str, data: str | DocumentContent, schema: dict[str, object],
+        *, scope_check: bool = False,
     ) -> object:
         """Generate schema-constrained JSON from authorized text or document data."""
         from google import genai
         from google.genai import types
 
         document = isinstance(data, DocumentContent)
-        operation = "document" if document else "text"
+        operation = "scope" if scope_check else "document" if document else "text"
         started = start_timer()
         seconds = 40 if document else 8
         content = (
@@ -59,7 +60,11 @@ class VertexGemini:
                         config=types.GenerateContentConfig(
                             system_instruction=instruction,
                             temperature=0,
-                            max_output_tokens=4096 if document else 1024,
+                            max_output_tokens=128 if scope_check else 4096 if document else 1024,
+                            thinking_config=(
+                                types.ThinkingConfig(thinking_level="MINIMAL")
+                                if scope_check and self.model.startswith("gemini-3") else None
+                            ),
                             response_mime_type="application/json",
                             response_json_schema=schema,
                         ),
